@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, Link } from "react-router";
+import { useParams, Link, useNavigate } from "react-router";
 import { useAuth } from "../AuthContext.jsx";
 import { useSocket } from "../hooks/useSocket.js";
 import Board from "../components/Board.jsx";
@@ -93,6 +93,9 @@ const S = {
   resultWinType: { color: "#a07840", fontSize: 14, marginBottom: 10 },
   resultScore: { color: "#a07840", fontSize: 15, marginBottom: 8 },
   resultElo:   { color: "#6b3a10", fontSize: 12, marginBottom: 16 },
+  rematch:     { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, marginBottom: 16 },
+  rematchText: { color: "#e8b86d", fontSize: 14, margin: 0 },
+  btnRematchCancel: { background: "transparent", color: "#a07840", border: "1px solid #6b3a10", borderRadius: 8, padding: "6px 16px", fontSize: 13, cursor: "pointer" },
 
   muted:    { color: "#6b3a10", textAlign: "center" },
   errorMsg: { color: "#c0392b", textAlign: "center" },
@@ -119,6 +122,7 @@ export default function Game() {
   const { roomId } = useParams();
   const { user, loading, token, authFetch } = useAuth();
   const { t, winType } = useI18n();
+  const navigate = useNavigate();
 
   // Guest session — persisted in sessionStorage so refresh doesn't kick them out
   const [guestToken, setGuestToken] = useState(
@@ -171,8 +175,22 @@ export default function Game() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  // "Play again": the server has made the new room. A guest keeps the same
+  // identity there, so their token is stored under the new room id too.
+  const goToRoom = useCallback((newRoomId) => {
+    if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
+    if (guestToken && guestId) {
+      sessionStorage.setItem(`guest_token_${newRoomId}`, guestToken);
+      sessionStorage.setItem(`guest_id_${newRoomId}`,    guestId);
+    }
+    navigate(`/game/${newRoomId}`);
+  }, [navigate, guestToken, guestId]);
+
   const handleMessage = useCallback((msg) => {
     switch (msg.type) {
+      case "REMATCH_READY":
+        goToRoom(msg.roomId);
+        break;
       case "ROOM_STATE":
         setRoom(msg.room);
         setSpectatorCount(msg.spectatorCount ?? 0);
@@ -194,7 +212,7 @@ export default function Game() {
         pushToast({ server: msg.message });
         break;
     }
-  }, [pushToast]);
+  }, [pushToast, goToRoom]);
 
   // Neither notice timer may fire after leaving the page.
   useEffect(() => () => {
@@ -481,7 +499,13 @@ export default function Game() {
           <p style={S.muted}>{t("game.connecting")}</p>
         ) : room.status === "finished" ? (
           <>
-            <MatchResult room={room} myColor={myColor} />
+            <MatchResult
+              room={room}
+              myColor={myColor}
+              rematch={!room.tournamentId && isPlayer && (
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} />
+              )}
+            />
             {room.gameState && (
               <Board
                 gameState={room.gameState}
@@ -709,7 +733,60 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
   return label ? t("game.noticeWithType", { who, label }) : who;
 }
 
-function MatchResult({ room, myColor }) {
+// "Play again" under the match result. Against the computer one click starts
+// the new match. Between two players both must click: the first sees that
+// they are waiting (and can take it back), the other sees the offer.
+function Rematch({ room, myColor, send, onGoTo, pushToast }) {
+  const { t } = useI18n();
+  const [pending, setPending] = useState(false);
+
+  function request(type) {
+    if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
+    if (type === "REMATCH" && room.isAi) setPending(true);
+  }
+
+  if (room.rematchRoomId) {
+    return (
+      <div style={S.rematch}>
+        <button type="button" style={S.btnStart} onClick={() => onGoTo(room.rematchRoomId)}>
+          {t("result.rematchGoTo")}
+        </button>
+      </div>
+    );
+  }
+
+  const opponent = myColor === "white" ? "black" : "white";
+  const mine     = !room.isAi && room.rematch?.[myColor];
+  const theirs   = !room.isAi && room.rematch?.[opponent];
+  const name     = playerName(room, opponent, t);
+
+  if (mine) {
+    return (
+      <div style={S.rematch}>
+        <p style={S.rematchText} role="status">{t("result.rematchWaiting", { name })}</p>
+        <button type="button" style={S.btnRematchCancel} onClick={() => request("REMATCH_CANCEL")}>
+          {t("result.rematchCancel")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={S.rematch}>
+      {theirs && <p style={S.rematchText} role="status">{t("result.rematchOffered", { name })}</p>}
+      <button
+        type="button"
+        style={pending ? S.btnStartDis : S.btnStart}
+        disabled={pending}
+        onClick={() => request("REMATCH")}
+      >
+        {pending ? t("result.rematchCreating") : t("result.playAgain")}
+      </button>
+    </div>
+  );
+}
+
+function MatchResult({ room, myColor, rematch }) {
   const { t, winType } = useI18n();
   const r = room.matchResult;
   if (!r) return null;
@@ -736,6 +813,7 @@ function MatchResult({ room, myColor }) {
             {t("result.officialRules")}
           </a>
         </p>
+        {rematch}
         <Link to="/" style={{ color: "#a07840", fontSize: 14 }}>{t("common.backToHome")}</Link>
       </div>
     );
@@ -754,6 +832,7 @@ function MatchResult({ room, myColor }) {
         <div style={S.resultElo}>{t("result.yourElo", { elo: myEloAfter })}</div>
       )}
       {r.unrated && <div style={S.resultElo}>{t("game.notRated")}</div>}
+      {rematch}
       <Link to="/" style={{ color: "#a07840", fontSize: 14 }}>{t("common.backToHome")}</Link>
     </div>
   );
