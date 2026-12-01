@@ -156,8 +156,10 @@ export default function Game() {
     setRulesOpen(true);
   }, []);
   const [illegalAttempt, setIllegalAttempt] = useState(null);
-  // Counts server errors, so "Play again" can stop waiting after one.
-  const [serverErrors, setServerErrors]     = useState(0);
+  // Bumped on every server error and every (re)connect, so a "Play again"
+  // request that got an error, or may have been lost with the socket, stops
+  // waiting.
+  const [requestEpoch, setRequestEpoch]     = useState(0);
   const handleIllegalAttempt = useCallback(({ from, to }) => {
     setIllegalAttempt({ from, to, n: Date.now() });
   }, []);
@@ -212,7 +214,7 @@ export default function Game() {
         break;
       case "ERROR":
         pushToast({ server: msg.message });
-        setServerErrors(n => n + 1);
+        setRequestEpoch(n => n + 1);
         break;
     }
   }, [pushToast, goToRoom]);
@@ -236,7 +238,7 @@ export default function Game() {
     roomId: (wsToken && !loading) ? roomId : null,
     token:  wsToken,
     onMessage: handleMessage,
-    onOpen:  () => setWsStatus("connected"),
+    onOpen:  () => { setWsStatus("connected"); setRequestEpoch(n => n + 1); },
     onClose: () => setWsStatus("disconnected"),
     onReconnecting: () => setWsStatus("reconnecting"),
   });
@@ -286,6 +288,15 @@ export default function Game() {
   const bothReady = !!(room?.ready?.white && room?.ready?.black);
   const inviteUrl = `${window.location.origin}/game/${roomId}`;
   const isTutorial = !!room?.isTutorial;
+
+  // A player who asked for the rematch (against the AI, one click is asking)
+  // is sent on to it even if they missed REMATCH_READY, e.g. after a dropped
+  // socket: in a human rematch the seat forfeits if they never arrive.
+  const rematchTarget = room?.status === "finished" && myColor && room.rematchRoomId
+    && (room.isAi || room.rematch?.[myColor]) ? room.rematchRoomId : null;
+  useEffect(() => {
+    if (rematchTarget) goToRoom(rematchTarget);
+  }, [rematchTarget, goToRoom]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
       room={room}
@@ -506,7 +517,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} serverErrors={serverErrors} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} requestEpoch={requestEpoch} />
               )}
             />
             {room.gameState && (
@@ -739,19 +750,19 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
 // "Play again" under the match result. Against the computer one click starts
 // the new match. Between two players both must click: the first sees that
 // they are waiting (and can take it back), the other sees the offer.
-function Rematch({ room, myColor, send, onGoTo, pushToast, serverErrors }) {
+function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
   const { t } = useI18n();
-  // The server count of errors when the request was sent; an error after it
-  // means the new room was not made, so the button can be used again.
+  // requestEpoch when the request was sent; a server error or reconnect since
+  // then means the room may not be coming, so the button can be used again.
   const [pendingSince, setPendingSince] = useState(null);
-  const pending = pendingSince !== null && serverErrors === pendingSince;
+  const pending = pendingSince !== null && requestEpoch === pendingSince;
   const opponent = myColor === "white" ? "black" : "white";
 
   function request(type) {
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
     // Against the AI, or accepting the other player's offer, this click
     // creates the room: show that until the server sends us on.
-    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingSince(serverErrors);
+    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingSince(requestEpoch);
   }
 
   if (room.rematchRoomId) {

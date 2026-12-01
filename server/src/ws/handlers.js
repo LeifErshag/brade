@@ -313,7 +313,7 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
         }
       }
 
-      const newRoomId = room.isTutorial
+      const rematchId = room.isTutorial
         ? await createTutorialRoom({
             playerId: room.players.white, playerInfo: room.playerInfo.white, guest: isGuestSeat(room, "white"),
           })
@@ -325,20 +325,28 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
               guest:       isGuestSeat(room, "white"),
             })
           : await createHumanRematchRoom(redis, room);
-      if (!newRoomId) {
+      if (!rematchId) {
         ws && send(ws, { type: "ERROR", message: "Game record not found" }); break;
       }
 
-      room.rematchRoomId = newRoomId;
+      room.rematchRoomId = rematchId;
       await saveRoom(redis, roomId, room);
+      // Armed only once the old room points at the new one, so a failed save
+      // cannot leave an unreachable room that forfeits someone. Nobody is
+      // connected to the new room yet, so no socket close would forfeit a
+      // player who never arrives (e.g. a half-open socket kept their offer
+      // alive). Connecting cancels it (connectToRoom in server.js).
+      if (!room.isAi) {
+        for (const c of ["white", "black"]) scheduleDisconnectForfeit(rematchId, c, room.players[c]);
+      }
       broadcastState(roomId, room);
       // Only the two players are moved on; spectators stay on the result.
       for (const c of rooms.get(roomId) ?? []) {
         if (c.userId === room.players.white || c.userId === room.players.black) {
-          send(c.ws, { type: "REMATCH_READY", roomId: newRoomId });
+          send(c.ws, { type: "REMATCH_READY", roomId: rematchId });
         }
       }
-      log.info("Rematch created", { roomId, userId, newRoomId });
+      log.info("Rematch created", { roomId, userId, newRoomId: rematchId });
       break;
     }
 
@@ -383,15 +391,7 @@ async function createHumanRematchRoom(redis, oldRoom) {
     `INSERT INTO games (room_id, white_id, match_length) VALUES ($1, $2, $3)`,
     [roomId, isGuestSeat(room, "white") ? null : room.players.white, room.matchLength]
   );
-  if (!(await startMatch(redis, roomId, room))) return null;
-  // Nobody is connected to the new room yet, so no socket close can schedule
-  // a forfeit for a player who never arrives (e.g. a half-open socket kept
-  // their offer alive). Start the usual disconnect forfeit for both seats;
-  // connecting to the room cancels it (connectToRoom in server.js).
-  for (const color of ["white", "black"]) {
-    scheduleDisconnectForfeit(roomId, color, room.players[color]);
-  }
-  return roomId;
+  return (await startMatch(redis, roomId, room)) ? roomId : null;
 }
 
 // Starts the match in a lobby room whose seats are both taken: records the

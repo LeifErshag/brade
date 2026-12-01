@@ -248,6 +248,22 @@ describe("between two players", () => {
     expect(old.rematchRoomId).toBeUndefined();
   });
 
+  test("if the old room cannot be saved, the new room arms no forfeits", async () => {
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    const realSet = fakeRedis.set;
+    fakeRedis.set = async (k, v) => {
+      if (k === `room:${OLD}` && JSON.parse(v).rematchRoomId) throw new Error("redis down");
+      return realSet(k, v);
+    };
+    try {
+      await expect(rematch(BLACK)).rejects.toThrow("redis down");
+    } finally {
+      fakeRedis.set = realSet;
+    }
+    expect(pendingForfeitCount()).toBe(0);
+  });
+
   test("spectators are not moved to the new room", async () => {
     const SPECTATOR = "33333333-3333-3333-3333-333333333333";
     connect(SPECTATOR);
