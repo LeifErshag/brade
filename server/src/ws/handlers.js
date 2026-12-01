@@ -383,7 +383,15 @@ async function createHumanRematchRoom(redis, oldRoom) {
     `INSERT INTO games (room_id, white_id, match_length) VALUES ($1, $2, $3)`,
     [roomId, isGuestSeat(room, "white") ? null : room.players.white, room.matchLength]
   );
-  return (await startMatch(redis, roomId, room)) ? roomId : null;
+  if (!(await startMatch(redis, roomId, room))) return null;
+  // Nobody is connected to the new room yet, so no socket close can schedule
+  // a forfeit for a player who never arrives (e.g. a half-open socket kept
+  // their offer alive). Start the usual disconnect forfeit for both seats;
+  // connecting to the room cancels it (connectToRoom in server.js).
+  for (const color of ["white", "black"]) {
+    scheduleDisconnectForfeit(roomId, color, room.players[color]);
+  }
+  return roomId;
 }
 
 // Starts the match in a lobby room whose seats are both taken: records the
@@ -424,7 +432,7 @@ async function startMatch(redis, roomId, room) {
     `SELECT id FROM games WHERE room_id = $1`, [roomId]
   );
   if (!gameRow) {
-    log.error("START_GAME: no games row", { roomId, createdBy: room.createdBy });
+    log.error("Match start: no games row", { roomId, createdBy: room.createdBy });
     return false;
   }
 

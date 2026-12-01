@@ -42,7 +42,7 @@ jest.unstable_mockModule("./server.js", () => ({
   broadcastState:  () => {},
 }));
 
-const { handleMessage } = await import("./handlers.js");
+const { handleMessage, pendingForfeitCount, cancelDisconnectForfeit } = await import("./handlers.js");
 const { rooms } = await import("./server.js");
 const { AI_USER_ID, AI_DISPLAY } = await import("../game/ai.js");
 
@@ -115,6 +115,14 @@ function inserts() {
   return query.mock.calls.filter(([sql]) => /INSERT INTO games/.test(sql));
 }
 
+// Human rematches schedule forfeits for the new room; never leave a timer.
+afterEach(() => {
+  for (const key of store.keys()) {
+    const roomId = key.slice("room:".length);
+    for (const c of ["white", "black"]) cancelDisconnectForfeit(roomId, c);
+  }
+});
+
 beforeEach(() => {
   store.clear();
   broadcasts.length = 0;
@@ -144,6 +152,7 @@ describe("against the AI", () => {
       gameDbId: "new-game-uuid",
     });
     expect(next.hasGuest).toBeUndefined();
+    expect(pendingForfeitCount()).toBe(0); // the AI room has no absent human
     expect(inserts()).toHaveLength(1);
     expect(inserts()[0][1]).toEqual([old.rematchRoomId, WHITE, AI_USER_ID, 3]);
   });
@@ -219,6 +228,10 @@ describe("between two players", () => {
     expect(["white", "black"]).toContain(next.gameState.turn);
     expect(next.teka.starter).toBe(next.gameState.turn);
     expect(inserts()[0][1]).toEqual([old.rematchRoomId, WHITE, 3]);
+    // Neither player is in the new room yet: both forfeit unless they arrive.
+    expect(pendingForfeitCount()).toBe(2);
+    for (const c of ["white", "black"]) cancelDisconnectForfeit(old.rematchRoomId, c);
+    expect(pendingForfeitCount()).toBe(0);
     // Rated: the starting ELOs are written as for a normal start.
     expect(query.mock.calls.some(([sql]) => /white_elo_before = \$3/.test(sql))).toBe(true);
   });

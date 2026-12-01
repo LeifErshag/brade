@@ -745,10 +745,13 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, serverErrors }) {
   // means the new room was not made, so the button can be used again.
   const [pendingSince, setPendingSince] = useState(null);
   const pending = pendingSince !== null && serverErrors === pendingSince;
+  const opponent = myColor === "white" ? "black" : "white";
 
   function request(type) {
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
-    if (type === "REMATCH" && room.isAi) setPendingSince(serverErrors);
+    // Against the AI, or accepting the other player's offer, this click
+    // creates the room: show that until the server sends us on.
+    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingSince(serverErrors);
   }
 
   if (room.rematchRoomId) {
@@ -761,7 +764,6 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, serverErrors }) {
     );
   }
 
-  const opponent = myColor === "white" ? "black" : "white";
   const mine     = !room.isAi && room.rematch?.[myColor];
   const theirs   = !room.isAi && room.rematch?.[opponent];
   const name     = playerName(room, opponent, t);
