@@ -89,7 +89,7 @@ async function getRoom(roomId) {
 
 function fakeWs() {
   const sent = [];
-  return { sent, send: (s) => sent.push(JSON.parse(s)) };
+  return { sent, readyState: 1 /* OPEN */, send: (s) => sent.push(JSON.parse(s)) };
 }
 
 // Live sockets in the old room; REMATCH_READY is sent to the players' ones.
@@ -283,6 +283,20 @@ describe("between two players", () => {
 
     await rematch(BLACK);
     expect((await getRoom(OLD)).rematchRoomId).toBeUndefined();
+  });
+
+  test("an offer from an opponent who has left does not start a match", async () => {
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    // WHITE's socket is gone, but its cancel has not run yet.
+    rooms.get(OLD).forEach(c => { if (c.userId === WHITE) rooms.get(OLD).delete(c); });
+    await rematch(BLACK);
+
+    const old = await getRoom(OLD);
+    expect(old.rematchRoomId).toBeUndefined();
+    expect(old.rematch).toEqual({ white: false, black: true });
+    expect(roomCount()).toBe(1);
+    expect(pendingForfeitCount()).toBe(0);
   });
 
   test("a server-sent cancel keeps the offer of a player who has reconnected", async () => {

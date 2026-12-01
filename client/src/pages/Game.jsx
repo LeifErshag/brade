@@ -187,7 +187,9 @@ export default function Game() {
       sessionStorage.setItem(`guest_token_${newRoomId}`, guestToken);
       sessionStorage.setItem(`guest_id_${newRoomId}`,    guestId);
     }
-    navigate(`/game/${newRoomId}`);
+    // Replace, not push: Back from the new game goes to where the player
+    // came from, not to the old result page (which would send them on again).
+    navigate(`/game/${newRoomId}`, { replace: true });
   }, [navigate, guestToken, guestId]);
 
   const handleMessage = useCallback((msg) => {

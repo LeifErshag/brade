@@ -305,6 +305,13 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       }
       if (!room.isAi) {
         room.rematch = { white: false, black: false, ...room.rematch, [color]: true };
+        // An offer from an opponent who is no longer here does not count: a
+        // rated match would start against someone who never arrives. Their
+        // close handler withdraws it too, but may still be queued behind us.
+        const oppId = room.players[opp(color)];
+        const oppHere = [...(rooms.get(roomId) ?? [])]
+          .some(c => c.userId === oppId && c.ws?.readyState === 1 /* OPEN */);
+        if (!oppHere) room.rematch[opp(color)] = false;
         if (!room.rematch[opp(color)]) {
           await saveRoom(redis, roomId, room);
           broadcastState(roomId, room);
