@@ -293,11 +293,15 @@ export default function Game() {
 
   // A player who asked for the rematch (against the AI, one click is asking)
   // is sent on to it even if they missed REMATCH_READY, e.g. after a dropped
-  // socket: in a human rematch the seat forfeits if they never arrive.
+  // socket: in a human rematch the seat forfeits if they never arrive. Only a
+  // rematch made while this page is open counts: reopening an old result page
+  // later shows it, with a "Go to the new game" button.
   const rematchTarget = room?.status === "finished" && myColor && room.rematchRoomId
     && (room.isAi || room.rematch?.[myColor]) ? room.rematchRoomId : null;
+  const rematchOnOpen = useRef(undefined); // rematchRoomId in the first state seen
+  if (room && rematchOnOpen.current === undefined) rematchOnOpen.current = room.rematchRoomId ?? null;
   useEffect(() => {
-    if (rematchTarget) goToRoom(rematchTarget);
+    if (rematchTarget && rematchTarget !== rematchOnOpen.current) goToRoom(rematchTarget);
   }, [rematchTarget, goToRoom]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
@@ -754,17 +758,20 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
 // they are waiting (and can take it back), the other sees the offer.
 function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
   const { t } = useI18n();
-  // requestEpoch when the request was sent; a server error or reconnect since
-  // then means the room may not be coming, so the button can be used again.
-  const [pendingSince, setPendingSince] = useState(null);
-  const pending = pendingSince !== null && requestEpoch === pendingSince;
   const opponent = myColor === "white" ? "black" : "white";
+  // What the request was sent against: a server error or reconnect since then
+  // (requestEpoch), or any change to the offers (e.g. the server recorded only
+  // ours because the other player had left), means no room is coming from it,
+  // so the button can be used again.
+  const requestKey = `${requestEpoch}:${!!room.rematch?.white}:${!!room.rematch?.black}`;
+  const [pendingKey, setPendingKey] = useState(null);
+  const pending = pendingKey === requestKey;
 
   function request(type) {
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
     // Against the AI, or accepting the other player's offer, this click
     // creates the room: show that until the server sends us on.
-    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingSince(requestEpoch);
+    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingKey(requestKey);
   }
 
   if (room.rematchRoomId) {
