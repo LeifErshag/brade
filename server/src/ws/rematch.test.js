@@ -43,6 +43,7 @@ jest.unstable_mockModule("./server.js", () => ({
 }));
 
 const { handleMessage } = await import("./handlers.js");
+const { rooms } = await import("./server.js");
 const { AI_USER_ID, AI_DISPLAY } = await import("../game/ai.js");
 
 const WHITE = "11111111-1111-1111-1111-111111111111";
@@ -91,6 +92,17 @@ function fakeWs() {
   return { sent, send: (s) => sent.push(JSON.parse(s)) };
 }
 
+// Live sockets in the old room; REMATCH_READY is sent to the players' ones.
+const live = {};
+function connect(userId) {
+  live[userId] = fakeWs();
+  if (!rooms.has(OLD)) rooms.set(OLD, new Set());
+  rooms.get(OLD).add({ ws: live[userId], userId });
+}
+function readySent(userId) {
+  return live[userId].sent.filter(m => m.type === "REMATCH_READY");
+}
+
 async function rematch(userId, type = "REMATCH", ws = null) {
   await handleMessage({ msg: { type }, userId, roomId: OLD, ws });
 }
@@ -107,6 +119,11 @@ beforeEach(() => {
   store.clear();
   broadcasts.length = 0;
   query.mockClear();
+  rooms.clear();
+  for (const k of Object.keys(live)) delete live[k];
+  connect(WHITE);
+  connect(BLACK);
+  connect(GUEST);
 });
 
 describe("against the AI", () => {
@@ -116,7 +133,7 @@ describe("against the AI", () => {
 
     const old = await getRoom(OLD);
     expect(old.rematchRoomId).toMatch(/^[A-Z0-9]{8}$/);
-    expect(broadcasts).toContainEqual({ type: "REMATCH_READY", roomId: old.rematchRoomId });
+    expect(readySent(WHITE)).toEqual([{ type: "REMATCH_READY", roomId: old.rematchRoomId }]);
 
     const next = await getRoom(old.rematchRoomId);
     expect(next).toMatchObject({
@@ -178,7 +195,7 @@ describe("between two players", () => {
     expect(old.rematch).toEqual({ white: true, black: false });
     expect(old.rematchRoomId).toBeUndefined();
     expect(roomCount()).toBe(1);
-    expect(broadcasts.some(b => b.type === "REMATCH_READY")).toBe(false);
+    expect(readySent(WHITE)).toEqual([]);
   });
 
   test("the second request creates the new match and starts it at once", async () => {
@@ -188,7 +205,9 @@ describe("between two players", () => {
 
     const old = await getRoom(OLD);
     expect(old.rematchRoomId).toMatch(/^[A-Z0-9]{8}$/);
-    expect(broadcasts).toContainEqual({ type: "REMATCH_READY", roomId: old.rematchRoomId });
+    for (const id of [WHITE, BLACK]) {
+      expect(readySent(id)).toEqual([{ type: "REMATCH_READY", roomId: old.rematchRoomId }]);
+    }
 
     const next = await getRoom(old.rematchRoomId);
     expect(next).toMatchObject({
@@ -207,13 +226,41 @@ describe("between two players", () => {
   test("a cancelled offer needs to be made again", async () => {
     await putRoom(finishedRoom());
     await rematch(WHITE);
-    await rematch(WHITE, "REMATCH_CANCEL");
+    await rematch(WHITE, "REMATCH_CANCEL", fakeWs());
     expect((await getRoom(OLD)).rematch).toEqual({ white: false, black: false });
 
     await rematch(BLACK);
     const old = await getRoom(OLD);
     expect(old.rematch).toEqual({ white: false, black: true });
     expect(old.rematchRoomId).toBeUndefined();
+  });
+
+  test("spectators are not moved to the new room", async () => {
+    const SPECTATOR = "33333333-3333-3333-3333-333333333333";
+    connect(SPECTATOR);
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    await rematch(BLACK);
+    expect(readySent(WHITE)).toHaveLength(1);
+    expect(readySent(SPECTATOR)).toEqual([]);
+  });
+
+  test("an offer is taken back when the player has left (server-sent cancel)", async () => {
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    rooms.get(OLD).forEach(c => { if (c.userId === WHITE) rooms.get(OLD).delete(c); });
+    await rematch(WHITE, "REMATCH_CANCEL");
+    expect((await getRoom(OLD)).rematch).toEqual({ white: false, black: false });
+
+    await rematch(BLACK);
+    expect((await getRoom(OLD)).rematchRoomId).toBeUndefined();
+  });
+
+  test("a server-sent cancel keeps the offer of a player who has reconnected", async () => {
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    await rematch(WHITE, "REMATCH_CANCEL"); // WHITE still has a live socket
+    expect((await getRoom(OLD)).rematch).toEqual({ white: true, black: false });
   });
 
   test("a guest seat stays a guest seat and is not written to the games row", async () => {

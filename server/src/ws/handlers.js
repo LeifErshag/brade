@@ -332,13 +332,21 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       room.rematchRoomId = newRoomId;
       await saveRoom(redis, roomId, room);
       broadcastState(roomId, room);
-      broadcastToRoom(roomId, { type: "REMATCH_READY", roomId: newRoomId });
+      // Only the two players are moved on; spectators stay on the result.
+      for (const c of rooms.get(roomId) ?? []) {
+        if (c.userId === room.players.white || c.userId === room.players.black) {
+          send(c.ws, { type: "REMATCH_READY", roomId: newRoomId });
+        }
+      }
       log.info("Rematch created", { roomId, userId, newRoomId });
       break;
     }
 
     case "REMATCH_CANCEL": {
       if (room.status !== "finished" || !color || room.rematchRoomId || !room.rematch?.[color]) break;
+      // Sent by the server (no ws) when the player's last socket closed:
+      // keep the offer if they have reconnected meanwhile.
+      if (!ws && [...(rooms.get(roomId) ?? [])].some(c => c.userId === userId)) break;
       room.rematch[color] = false;
       await saveRoom(redis, roomId, room);
       broadcastState(roomId, room);

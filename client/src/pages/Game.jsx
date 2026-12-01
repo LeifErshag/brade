@@ -156,6 +156,8 @@ export default function Game() {
     setRulesOpen(true);
   }, []);
   const [illegalAttempt, setIllegalAttempt] = useState(null);
+  // Counts server errors, so "Play again" can stop waiting after one.
+  const [serverErrors, setServerErrors]     = useState(0);
   const handleIllegalAttempt = useCallback(({ from, to }) => {
     setIllegalAttempt({ from, to, n: Date.now() });
   }, []);
@@ -210,6 +212,7 @@ export default function Game() {
         break;
       case "ERROR":
         pushToast({ server: msg.message });
+        setServerErrors(n => n + 1);
         break;
     }
   }, [pushToast, goToRoom]);
@@ -503,7 +506,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} serverErrors={serverErrors} />
               )}
             />
             {room.gameState && (
@@ -736,13 +739,16 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
 // "Play again" under the match result. Against the computer one click starts
 // the new match. Between two players both must click: the first sees that
 // they are waiting (and can take it back), the other sees the offer.
-function Rematch({ room, myColor, send, onGoTo, pushToast }) {
+function Rematch({ room, myColor, send, onGoTo, pushToast, serverErrors }) {
   const { t } = useI18n();
-  const [pending, setPending] = useState(false);
+  // The server count of errors when the request was sent; an error after it
+  // means the new room was not made, so the button can be used again.
+  const [pendingSince, setPendingSince] = useState(null);
+  const pending = pendingSince !== null && serverErrors === pendingSince;
 
   function request(type) {
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
-    if (type === "REMATCH" && room.isAi) setPending(true);
+    if (type === "REMATCH" && room.isAi) setPendingSince(serverErrors);
   }
 
   if (room.rematchRoomId) {
