@@ -3,6 +3,7 @@ import { verifyAccessToken } from "../auth/tokens.js";
 import {
   handleMessage, scheduleDisconnectForfeit, cancelDisconnectForfeit, triggerAiTurn, DISCONNECT_FORFEIT_MS,
 } from "./handlers.js";
+import { dropExpiredRematch } from "./rematchRoom.js";
 import { getRedis, keys, TTL } from "../db/redis.js";
 import { query } from "../db/postgres.js";
 import { withRoomLock } from "./roomLock.js";
@@ -126,6 +127,9 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
   let room = JSON.parse(rawRoom);
   // Reset TTL on every connect so active rooms never expire mid-session
   await redis.expire(keys.room(roomId), TTL.room);
+  // A finished room can outlive its rematch room (see dropExpiredRematch):
+  // forget a rematch room that has expired before the state is broadcast.
+  await dropExpiredRematch(redis, roomId, room);
 
   // Auto-assign black seat if empty and this is not the white player.
   // Tournament rooms always have both seats pre-assigned — skip for them.

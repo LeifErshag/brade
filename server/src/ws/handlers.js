@@ -9,6 +9,7 @@ import { advanceTournament } from "../game/tournament.js";
 import { compareMatch } from "../game/scoring.js";
 import { withRoomLock } from "./roomLock.js";
 import { createAiRoom, createTutorialRoom, newRoomId } from "../game/rooms.js";
+import { dropExpiredRematch } from "./rematchRoom.js";
 import { log } from "../log.js";
 
 // ── Disconnect forfeit timers ─────────────────────────────────────────────────
@@ -299,7 +300,9 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       if (room.status !== "finished" || !color || room.tournamentId) {
         ws && send(ws, { type: "ERROR", message: "Rematch not available" }); break;
       }
-      if (room.rematchRoomId) {
+      // The new room has its own TTL and can expire before this one (every
+      // connect here resets this room's); a request then starts afresh.
+      if (room.rematchRoomId && !(await dropExpiredRematch(redis, roomId, room))) {
         ws && send(ws, { type: "REMATCH_READY", roomId: room.rematchRoomId });
         break;
       }
