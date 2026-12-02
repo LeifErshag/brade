@@ -233,6 +233,8 @@ export default {
     rematchOffered: "{name} wants to play again",
     rematchGoTo: "Go to the new game",
     rematchCreating: "Starting a new game…",
+    voided: "The match was not played",
+    voidedDetail: "Neither player showed up, so the match doesn’t count in the statistics.",
   },
 
   board: {
