@@ -8,6 +8,7 @@ import { clearExpectimaxCache } from "../game/expectimax.js";
 import { advanceTournament } from "../game/tournament.js";
 import { compareMatch } from "../game/scoring.js";
 import { withRoomLock } from "./roomLock.js";
+import { createAiRoom, createTutorialRoom, newRoomId } from "../game/rooms.js";
 import { log } from "../log.js";
 
 // ── Disconnect forfeit timers ─────────────────────────────────────────────────
@@ -118,66 +119,9 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
         ws && send(ws, { type: "ERROR", message: "Both players must be ready" }); break;
       }
 
-      if (room.hasGuest) {
-        // Unrated guest game: no ELO. Link a signed-in black player to the
-        // games row so it shows in their history; a guest has no users row.
-        if (!isGuestSeat(room, "black")) {
-          await query(
-            `UPDATE games SET black_id = $2 WHERE room_id = $1`,
-            [roomId, room.players.black]
-          );
-        }
-      } else {
-        // Fetch ELOs for both players
-        const { rows: players } = await query(
-          `SELECT id, elo FROM users WHERE id = ANY($1::uuid[])`,
-          [[room.players.white, room.players.black]]
-        );
-        const eloMap = Object.fromEntries(players.map(p => [p.id, p.elo]));
-        const wElo = eloMap[room.players.white] ?? 1200;
-        const bElo = eloMap[room.players.black] ?? 1200;
-
-        // Persist black player + starting ELOs into the games record
-        await query(
-          `UPDATE games
-              SET black_id = $2, white_elo_before = $3, black_elo_before = $4
-            WHERE room_id = $1`,
-          [roomId, room.players.black, wElo, bElo]
-        );
+      if (!(await startMatch(redis, roomId, room))) {
+        ws && send(ws, { type: "ERROR", message: "Game record not found" });
       }
-
-      const { rows: [gameRow] } = await query(
-        `SELECT id FROM games WHERE room_id = $1`, [roomId]
-      );
-      if (!gameRow) {
-        log.error("START_GAME: no games row", { roomId, userId });
-        ws && send(ws, { type: "ERROR", message: "Game record not found" }); break;
-      }
-
-      const gs       = initGame();
-      gs.legalMoves  = []; // will be populated after first ROLL
-
-      // §1 Teka: each player rolls one die; lower die starts; tie → re-roll.
-      let tekaWhite, tekaBlack;
-      do {
-        tekaWhite = Math.ceil(Math.random() * 6);
-        tekaBlack = Math.ceil(Math.random() * 6);
-      } while (tekaWhite === tekaBlack);
-      const tekaStarter = tekaWhite < tekaBlack ? "white" : "black";
-      gs.turn = tekaStarter;
-
-      room.status      = "playing";
-      room.score       = { white: 0, black: 0 };
-      room.gameResults = []; // per-game results for §14 tie-break
-      room.gameNum     = 1;
-      room.gameDbId    = gameRow.id;
-      room.gameState   = gs;
-      room.ready       = { white: false, black: false };
-      room.teka        = { white: tekaWhite, black: tekaBlack, starter: tekaStarter };
-
-      await saveRoom(redis, roomId, room);
-      broadcastState(roomId, room);
-      log.info("Game started", { roomId, white: room.players.white, black: room.players.black, guest: room.hasGuest === true });
       break;
     }
 
@@ -343,9 +287,187 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       break;
     }
 
+    // ── After the match ────────────────────────────────────────────────────
+
+    // "Play again": a new match between the same players, with the same match
+    // length. Against the AI (and in the tutorial) the new room is created at
+    // once. Between humans both must ask; the second request creates it. Either
+    // way the old room keeps the new room's id, so a player who comes back to
+    // the result page later is sent on to it, and only one new room is made.
+    // Tournament matches have no rematch: the bracket decides the next one.
+    case "REMATCH": {
+      if (room.status !== "finished" || !color || room.tournamentId) {
+        ws && send(ws, { type: "ERROR", message: "Rematch not available" }); break;
+      }
+      if (room.rematchRoomId) {
+        ws && send(ws, { type: "REMATCH_READY", roomId: room.rematchRoomId });
+        break;
+      }
+      if (!room.isAi) {
+        room.rematch = { white: false, black: false, ...room.rematch, [color]: true };
+        // An offer from an opponent who is no longer here does not count: a
+        // rated match would start against someone who never arrives. Their
+        // close handler withdraws it too, but may still be queued behind us.
+        const oppId = room.players[opp(color)];
+        const oppHere = [...(rooms.get(roomId) ?? [])]
+          .some(c => c.userId === oppId && c.ws?.readyState === 1 /* OPEN */);
+        if (!oppHere) room.rematch[opp(color)] = false;
+        if (!room.rematch[opp(color)]) {
+          await saveRoom(redis, roomId, room);
+          broadcastState(roomId, room);
+          log.info("Rematch requested", { roomId, userId, color });
+          break;
+        }
+      }
+
+      const rematchId = room.isTutorial
+        ? await createTutorialRoom({
+            playerId: room.players.white, playerInfo: room.playerInfo.white, guest: isGuestSeat(room, "white"),
+          })
+        : room.isAi
+          ? await createAiRoom({
+              playerId:    room.players.white,
+              playerInfo:  room.playerInfo.white,
+              matchLength: room.matchLength,
+              guest:       isGuestSeat(room, "white"),
+            })
+          : await createHumanRematchRoom(redis, room);
+      if (!rematchId) {
+        ws && send(ws, { type: "ERROR", message: "Game record not found" }); break;
+      }
+
+      room.rematchRoomId = rematchId;
+      await saveRoom(redis, roomId, room);
+      // Armed only once the old room points at the new one, so a failed save
+      // cannot leave an unreachable room that forfeits someone. Nobody is
+      // connected to the new room yet, so no socket close would forfeit a
+      // player who never arrives (e.g. a half-open socket kept their offer
+      // alive). Connecting cancels it (connectToRoom in server.js).
+      if (!room.isAi) {
+        for (const c of ["white", "black"]) scheduleDisconnectForfeit(rematchId, c, room.players[c]);
+      }
+      broadcastState(roomId, room);
+      // Only the two players are moved on; spectators stay on the result.
+      for (const c of rooms.get(roomId) ?? []) {
+        if (c.userId === room.players.white || c.userId === room.players.black) {
+          send(c.ws, { type: "REMATCH_READY", roomId: rematchId });
+        }
+      }
+      log.info("Rematch created", { roomId, userId, newRoomId: rematchId });
+      break;
+    }
+
+    case "REMATCH_CANCEL": {
+      if (room.status !== "finished" || !color || room.rematchRoomId || !room.rematch?.[color]) break;
+      // Sent by the server (no ws) when the player's last socket closed:
+      // keep the offer if they have reconnected meanwhile.
+      if (!ws && [...(rooms.get(roomId) ?? [])].some(c => c.userId === userId)) break;
+      room.rematch[color] = false;
+      await saveRoom(redis, roomId, room);
+      broadcastState(roomId, room);
+      break;
+    }
+
     default:
       ws && send(ws, { type: "ERROR", message: "Unknown message type" });
   }
+}
+
+// The room for a human-vs-human rematch: same players in the same seats,
+// same match length, guest flags carried over, started at once (both players
+// have just asked for it, so there is no lobby). Returns the new room id, or
+// null if the match could not be started.
+async function createHumanRematchRoom(redis, oldRoom) {
+  const roomId = newRoomId();
+  const room = {
+    roomId,
+    matchLength: oldRoom.matchLength,
+    createdBy:   oldRoom.createdBy,
+    ...(oldRoom.hasGuest ? { hasGuest: true } : {}),
+    ...(oldRoom.guestColor ? { guestColor: oldRoom.guestColor } : {}),
+    players:     { ...oldRoom.players },
+    playerInfo:  { ...oldRoom.playerInfo },
+    ready:       { white: true, black: true },
+    status:      "waiting",
+    gameState:   null,
+    createdAt:   Date.now(),
+  };
+  // A guest has no users row, so its seat stays NULL (startMatch fills in a
+  // signed-in black player).
+  await query(
+    `INSERT INTO games (room_id, white_id, match_length) VALUES ($1, $2, $3)`,
+    [roomId, isGuestSeat(room, "white") ? null : room.players.white, room.matchLength]
+  );
+  return (await startMatch(redis, roomId, room)) ? roomId : null;
+}
+
+// Starts the match in a lobby room whose seats are both taken: records the
+// players (and, for a rated match, their starting ELOs) in the games row,
+// rolls the §1 teka and saves and broadcasts the room as playing. Used by
+// START_GAME and by a human-vs-human rematch. Returns false, changing
+// nothing, if the room has no games row.
+async function startMatch(redis, roomId, room) {
+  if (room.hasGuest) {
+    // Unrated guest game: no ELO. Link a signed-in black player to the
+    // games row so it shows in their history; a guest has no users row.
+    if (!isGuestSeat(room, "black")) {
+      await query(
+        `UPDATE games SET black_id = $2 WHERE room_id = $1`,
+        [roomId, room.players.black]
+      );
+    }
+  } else {
+    // Fetch ELOs for both players
+    const { rows: players } = await query(
+      `SELECT id, elo FROM users WHERE id = ANY($1::uuid[])`,
+      [[room.players.white, room.players.black]]
+    );
+    const eloMap = Object.fromEntries(players.map(p => [p.id, p.elo]));
+    const wElo = eloMap[room.players.white] ?? 1200;
+    const bElo = eloMap[room.players.black] ?? 1200;
+
+    // Persist black player + starting ELOs into the games record
+    await query(
+      `UPDATE games
+          SET black_id = $2, white_elo_before = $3, black_elo_before = $4
+        WHERE room_id = $1`,
+      [roomId, room.players.black, wElo, bElo]
+    );
+  }
+
+  const { rows: [gameRow] } = await query(
+    `SELECT id FROM games WHERE room_id = $1`, [roomId]
+  );
+  if (!gameRow) {
+    log.error("Match start: no games row", { roomId, createdBy: room.createdBy });
+    return false;
+  }
+
+  const gs       = initGame();
+  gs.legalMoves  = []; // will be populated after first ROLL
+
+  // §1 Teka: each player rolls one die; lower die starts; tie → re-roll.
+  let tekaWhite, tekaBlack;
+  do {
+    tekaWhite = Math.ceil(Math.random() * 6);
+    tekaBlack = Math.ceil(Math.random() * 6);
+  } while (tekaWhite === tekaBlack);
+  const tekaStarter = tekaWhite < tekaBlack ? "white" : "black";
+  gs.turn = tekaStarter;
+
+  room.status      = "playing";
+  room.score       = { white: 0, black: 0 };
+  room.gameResults = []; // per-game results for §14 tie-break
+  room.gameNum     = 1;
+  room.gameDbId    = gameRow.id;
+  room.gameState   = gs;
+  room.ready       = { white: false, black: false };
+  room.teka        = { white: tekaWhite, black: tekaBlack, starter: tekaStarter };
+
+  await saveRoom(redis, roomId, room);
+  broadcastState(roomId, room);
+  log.info("Game started", { roomId, white: room.players.white, black: room.players.black, guest: room.hasGuest === true });
+  return true;
 }
 
 // ── AI turn automation ────────────────────────────────────────────────────────

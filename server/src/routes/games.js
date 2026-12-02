@@ -5,8 +5,7 @@ import { requireAuth, requireUser } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { getRedis, keys, TTL } from "../db/redis.js";
 import { query } from "../db/postgres.js";
-import { initGame } from "../game/engine.js";
-import { AI_USER_ID, AI_DISPLAY } from "../game/ai.js";
+import { createAiRoom, createTutorialRoom, newRoomId } from "../game/rooms.js";
 import { signGuestToken, verifyAccessToken } from "../auth/tokens.js";
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { roomSnapshot } from "../ws/roomSnapshot.js";
@@ -44,79 +43,35 @@ const CreateTutorialSchema = z.object({}).strict().default({});
 router.post("/", requireUser, validate(CreateGameSchema), asyncHandler(async (req, res) => {
   const { matchLength, opponent } = req.body;
   const isAi  = opponent === "ai";
-  const roomId = uuid().slice(0, 8).toUpperCase();
 
   const { rows: [creator] } = await query(
     `SELECT display_name, avatar_url FROM users WHERE id = $1`,
     [req.userId]
   );
-
-  const redis = getRedis();
+  const creatorInfo = {
+    display_name: creator?.display_name ?? "Player", avatar_url: creator?.avatar_url ?? null,
+  };
 
   if (isAi) {
-    // Ensure the AI system user exists in the DB (idempotent)
-    await query(
-      `INSERT INTO users (id, oauth_provider, oauth_id, display_name)
-       VALUES ($1, 'system', 'computer', 'Computer')
-       ON CONFLICT DO NOTHING`,
-      [AI_USER_ID]
-    );
-
-    const gs = initGame();
-    gs.legalMoves = [];
-
-    const roomState = {
-      roomId,
-      matchLength,
-      createdBy:   req.userId,
-      isAi:        true,
-      players:     { white: req.userId, black: AI_USER_ID },
-      playerInfo:  {
-        white: { display_name: creator?.display_name ?? "Player", avatar_url: creator?.avatar_url ?? null },
-        black: AI_DISPLAY,
-      },
-      ready:     { white: true, black: true },
-      status:    "playing",
-      score:     { white: 0, black: 0 },
-      gameNum:   1,
-      gameState: gs,
-      createdAt: Date.now(),
-    };
-
-    // Persist game record with both players and starting ELOs
-    await query(
-      `INSERT INTO games (room_id, white_id, black_id, match_length, white_elo_before, black_elo_before)
-       VALUES ($1, $2, $3, $4,
-         (SELECT elo FROM users WHERE id = $2),
-         1200)`,
-      [roomId, req.userId, AI_USER_ID, matchLength]
-    );
-    const { rows: [gameRow] } = await query(
-      `SELECT id FROM games WHERE room_id = $1`, [roomId]
-    );
-    roomState.gameDbId = gameRow.id;
-
-    await redis.set(keys.room(roomId), JSON.stringify(roomState), "EX", TTL.room);
+    const roomId = await createAiRoom({ playerId: req.userId, playerInfo: creatorInfo, matchLength });
     return res.status(201).json({ roomId, inviteUrl: null, isAi: true });
   }
 
   // ── Human vs human ────────────────────────────────────────────────────────
+  const roomId = newRoomId();
   const roomState = {
     roomId,
     matchLength,
     createdBy: req.userId,
     players:    { white: req.userId, black: null },
-    playerInfo: {
-      white: { display_name: creator?.display_name ?? "Player", avatar_url: creator?.avatar_url ?? null },
-      black: null,
-    },
+    playerInfo: { white: creatorInfo, black: null },
     ready:     { white: false, black: false },
     status:    "waiting",
     gameState: null,
     createdAt: Date.now(),
   };
 
-  await redis.set(keys.room(roomId), JSON.stringify(roomState), "EX", TTL.room);
+  await getRedis().set(keys.room(roomId), JSON.stringify(roomState), "EX", TTL.room);
 
   await query(
     `INSERT INTO games (room_id, white_id, match_length) VALUES ($1, $2, $3)`,
@@ -133,7 +88,7 @@ router.post("/", requireUser, validate(CreateGameSchema), asyncHandler(async (re
 // flagged `hasGuest`, so the match is unrated (see ws/handlers.js).
 router.post("/guest", validate(CreateGuestGameSchema), asyncHandler(async (req, res) => {
   const { matchLength, displayName } = req.body;
-  const roomId  = uuid().slice(0, 8).toUpperCase();
+  const roomId  = newRoomId();
   const guestId = uuid();
   const token   = signGuestToken(guestId, displayName);
 
@@ -171,56 +126,14 @@ router.post("/guest", validate(CreateGuestGameSchema), asyncHandler(async (req, 
 // Issues a guest token in the same response. White = guest, Black = AI.
 router.post("/ai-guest", validate(CreateAiGuestGameSchema), asyncHandler(async (req, res) => {
   const { matchLength, displayName: guestDisplayName } = req.body;
-  const roomId  = uuid().slice(0, 8).toUpperCase();
   const guestId = uuid();
   const token   = signGuestToken(guestId, guestDisplayName);
-
-  // Ensure the AI system user exists in the DB (idempotent)
-  await query(
-    `INSERT INTO users (id, oauth_provider, oauth_id, display_name)
-     VALUES ($1, 'system', 'computer', 'Computer')
-     ON CONFLICT DO NOTHING`,
-    [AI_USER_ID]
-  );
-
-  const gs = initGame();
-  gs.legalMoves = [];
-
-  const roomState = {
-    roomId,
+  const roomId  = await createAiRoom({
+    playerId:    guestId,
+    playerInfo:  { display_name: guestDisplayName, avatar_url: null, isGuest: true },
     matchLength,
-    createdBy:    guestId,
-    isAi:         true,
-    hasGuest:     true,
-    guestColor:   "white",
-    players:      { white: guestId, black: AI_USER_ID },
-    playerInfo:   {
-      white: { display_name: guestDisplayName, avatar_url: null, isGuest: true },
-      black: AI_DISPLAY,
-    },
-    ready:     { white: true, black: true },
-    status:    "playing",
-    score:     { white: 0, black: 0 },
-    gameNum:   1,
-    gameState: gs,
-    createdAt: Date.now(),
-  };
-
-  // Persist game record — white_id NULL because guest has no DB user row.
-  // Unrated, so no ELO columns are written (like other guest games).
-  await query(
-    `INSERT INTO games (room_id, white_id, black_id, match_length)
-     VALUES ($1, NULL, $2, $3)`,
-    [roomId, AI_USER_ID, matchLength]
-  );
-  const { rows: [gameRow] } = await query(
-    `SELECT id FROM games WHERE room_id = $1`, [roomId]
-  );
-  roomState.gameDbId = gameRow.id;
-
-  const redis = getRedis();
-  await redis.set(keys.room(roomId), JSON.stringify(roomState), "EX", TTL.room);
-
+    guest:       true,
+  });
   return res.status(201).json({ roomId, token, guestId, isAi: true });
 }));
 
@@ -241,7 +154,6 @@ router.post("/tutorial", validate(CreateTutorialSchema), asyncHandler(async (req
     }
   }
 
-  const roomId = uuid().slice(0, 8).toUpperCase();
   let playerId, playerInfo, guest = null;
 
   if (userId) {
@@ -257,31 +169,7 @@ router.post("/tutorial", validate(CreateTutorialSchema), asyncHandler(async (req
     playerInfo = { display_name: "Guest", avatar_url: null, isGuest: true };
   }
 
-  const gs = initGame();
-  gs.turn       = "white"; // the learner always starts, so the opening explanations fit
-  gs.legalMoves = [];
-
-  const roomState = {
-    roomId,
-    matchLength:  1,
-    createdBy:    playerId,
-    isAi:         true,
-    isTutorial:   true,
-    players:      { white: playerId, black: AI_USER_ID },
-    playerInfo:   { white: playerInfo, black: AI_DISPLAY },
-    ready:        { white: true, black: true },
-    status:       "playing",
-    score:        { white: 0, black: 0 },
-    gameNum:      1,
-    gameState:    gs,
-    gameDbId:     null, // deliberately no `games` row
-    createdAt:    Date.now(),
-  };
-  if (guest) { roomState.hasGuest = true; roomState.guestColor = "white"; }
-
-  const redis = getRedis();
-  await redis.set(keys.room(roomId), JSON.stringify(roomState), "EX", TTL.room);
-
+  const roomId = await createTutorialRoom({ playerId, playerInfo, guest: !!guest });
   return res.status(201).json({ roomId, isAi: true, isTutorial: true, ...(guest ?? {}) });
 }));
 
