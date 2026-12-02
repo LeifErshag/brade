@@ -289,8 +289,10 @@ router.post("/tutorial", validate(CreateTutorialSchema), asyncHandler(async (req
 // game. Candidates come from unfinished games rows; Redis is the authority on
 // whether the room is still live (rows of expired/abandoned rooms keep
 // ended_at NULL forever, as do never-started invite rooms; the lookback window
-// keeps those from crowding a live game out of the limit). Registered before
-// /:roomId so it isn't parsed as a room id.
+// keeps those from crowding a live game out of the limit). games.started_at is
+// when the row was inserted, i.e. room creation for invite rooms rather than
+// the first roll; with a 7-day window and a 24h room TTL that difference
+// doesn't matter. Registered before /:roomId so it isn't parsed as a room id.
 router.get("/active", requireUser, asyncHandler(async (req, res) => {
   const { rows } = await query(
     `SELECT room_id FROM games

@@ -149,7 +149,10 @@ export default {
   home: {
     activeGamesLabel: "Pågående spel",
     activeInRoom: "Du är aktiv i rum {roomId}",
-    activeVs: "Mot {name} · ställning {mine}–{their}",
+    activeVs: "Mot {name} · {length} · ställning {mine}–{their}",
+    activeVsAi: "Mot datorn · {length} · ställning {mine}–{their}",
+    activeLengthOne: "1 parti",
+    activeLengthBestOf: "bäst av {n}",
     rejoin: "Återanslut",
     subtitle: "Svenskt brädspel",
     learn: "Lär dig spela",

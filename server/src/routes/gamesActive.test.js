@@ -55,13 +55,14 @@ describe("GET /api/games/active", () => {
   const get = (token) => fetch(base, { headers: { Authorization: `Bearer ${token}` } });
 
   test("returns only live, non-tutorial rooms the user plays in", async () => {
-    query.mockResolvedValue({ rows: ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD", "EEEEEEEE"].map(room_id => ({ room_id })) });
+    query.mockResolvedValue({ rows: ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD", "EEEEEEEE", "FFFFFFFF"].map(room_id => ({ room_id })) });
     redisMget.mockResolvedValue([
       JSON.stringify(room("AAAAAAAA")),
       null,                                                         // expired
       JSON.stringify(room("CCCCCCCC", { status: "finished" })),
       JSON.stringify(room("DDDDDDDD", { players: { white: OTHER, black: "x" } })),
       JSON.stringify(room("EEEEEEEE", { status: "waiting" })),
+      JSON.stringify(room("FFFFFFFF", { isTutorial: true, isAi: true })),
     ]);
     const res = await get(signAccessToken(ME));
     expect(res.status).toBe(200);
@@ -70,7 +71,21 @@ describe("GET /api/games/active", () => {
       score: { white: 1, black: 2 }, color: "black", opponentName: "Anna",
     }]);
     expect(query.mock.calls[0][1]).toEqual([ME]);
-    expect(redisMget).toHaveBeenCalledWith("room:AAAAAAAA", "room:BBBBBBBB", "room:CCCCCCCC", "room:DDDDDDDD", "room:EEEEEEEE");
+    expect(redisMget).toHaveBeenCalledWith("room:AAAAAAAA", "room:BBBBBBBB", "room:CCCCCCCC", "room:DDDDDDDD", "room:EEEEEEEE", "room:FFFFFFFF");
+  });
+
+  test("AI games report isAi and their match length; missing score defaults to 0–0", async () => {
+    query.mockResolvedValue({ rows: [{ room_id: "GGGGGGGG" }] });
+    redisMget.mockResolvedValue([JSON.stringify(room("GGGGGGGG", {
+      isAi: true, matchLength: 1, score: undefined,
+      players:    { white: ME, black: OTHER },
+      playerInfo: { white: { display_name: "Me" }, black: { display_name: "Computer" } },
+    }))]);
+    const res = await get(signAccessToken(ME));
+    expect(await res.json()).toEqual([{
+      roomId: "GGGGGGGG", matchLength: 1, isAi: true,
+      score: { white: 0, black: 0 }, color: "white", opponentName: "Computer",
+    }]);
   });
 
   test("no unfinished games → empty list without touching Redis", async () => {

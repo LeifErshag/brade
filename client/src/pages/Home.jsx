@@ -321,10 +321,13 @@ export default function Home() {
                   <div>
                     <p style={S.activeText}>{t("home.activeInRoom", { roomId: g.roomId })}</p>
                     <p style={S.activeSub}>
-                      {t("home.activeVs", {
-                        name:  g.opponentName || "?",
-                        mine:  g.score?.[g.color] ?? 0,
-                        their: g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
+                      {t(g.isAi ? "home.activeVsAi" : "home.activeVs", {
+                        name:   g.opponentName || "?",
+                        length: g.matchLength > 1
+                          ? t("home.activeLengthBestOf", { n: g.matchLength })
+                          : t("home.activeLengthOne"),
+                        mine:   g.score?.[g.color] ?? 0,
+                        their:  g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
                       })}
                     </p>
                   </div>
