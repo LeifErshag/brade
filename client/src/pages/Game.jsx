@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, Link } from "react-router";
+import { useParams, Link, useNavigate } from "react-router";
 import { useAuth } from "../AuthContext.jsx";
 import { useSocket } from "../hooks/useSocket.js";
 import Board from "../components/Board.jsx";
@@ -93,6 +93,9 @@ const S = {
   resultWinType: { color: "#a07840", fontSize: 14, marginBottom: 10 },
   resultScore: { color: "#a07840", fontSize: 15, marginBottom: 8 },
   resultElo:   { color: "#6b3a10", fontSize: 12, marginBottom: 16 },
+  rematch:     { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, marginBottom: 16 },
+  rematchText: { color: "#e8b86d", fontSize: 14, margin: 0 },
+  btnRematchCancel: { background: "transparent", color: "#a07840", border: "1px solid #6b3a10", borderRadius: 8, padding: "6px 16px", fontSize: 13, cursor: "pointer" },
 
   muted:    { color: "#6b3a10", textAlign: "center" },
   errorMsg: { color: "#c0392b", textAlign: "center" },
@@ -119,6 +122,7 @@ export default function Game() {
   const { roomId } = useParams();
   const { user, loading, token, authFetch } = useAuth();
   const { t, winType } = useI18n();
+  const navigate = useNavigate();
 
   // Guest session — persisted in sessionStorage so refresh doesn't kick them out
   const [guestToken, setGuestToken] = useState(
@@ -152,6 +156,10 @@ export default function Game() {
     setRulesOpen(true);
   }, []);
   const [illegalAttempt, setIllegalAttempt] = useState(null);
+  // Bumped on every server error and every (re)connect, so a "Play again"
+  // request that got an error, or may have been lost with the socket, stops
+  // waiting.
+  const [requestEpoch, setRequestEpoch]     = useState(0);
   const handleIllegalAttempt = useCallback(({ from, to }) => {
     setIllegalAttempt({ from, to, n: Date.now() });
   }, []);
@@ -171,8 +179,24 @@ export default function Game() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  // "Play again": the server has made the new room. A guest keeps the same
+  // identity there, so their token is stored under the new room id too.
+  const goToRoom = useCallback((newRoomId) => {
+    if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
+    if (guestToken && guestId) {
+      sessionStorage.setItem(`guest_token_${newRoomId}`, guestToken);
+      sessionStorage.setItem(`guest_id_${newRoomId}`,    guestId);
+    }
+    // Replace, not push: Back from the new game goes to where the player
+    // came from, not to the old result page (which would send them on again).
+    navigate(`/game/${newRoomId}`, { replace: true });
+  }, [navigate, guestToken, guestId]);
+
   const handleMessage = useCallback((msg) => {
     switch (msg.type) {
+      case "REMATCH_READY":
+        goToRoom(msg.roomId);
+        break;
       case "ROOM_STATE":
         setRoom(msg.room);
         setSpectatorCount(msg.spectatorCount ?? 0);
@@ -192,9 +216,10 @@ export default function Game() {
         break;
       case "ERROR":
         pushToast({ server: msg.message });
+        setRequestEpoch(n => n + 1);
         break;
     }
-  }, [pushToast]);
+  }, [pushToast, goToRoom]);
 
   // Neither notice timer may fire after leaving the page.
   useEffect(() => () => {
@@ -215,7 +240,7 @@ export default function Game() {
     roomId: (wsToken && !loading) ? roomId : null,
     token:  wsToken,
     onMessage: handleMessage,
-    onOpen:  () => setWsStatus("connected"),
+    onOpen:  () => { setWsStatus("connected"); setRequestEpoch(n => n + 1); },
     onClose: () => setWsStatus("disconnected"),
     onReconnecting: () => setWsStatus("reconnecting"),
   });
@@ -265,6 +290,19 @@ export default function Game() {
   const bothReady = !!(room?.ready?.white && room?.ready?.black);
   const inviteUrl = `${window.location.origin}/game/${roomId}`;
   const isTutorial = !!room?.isTutorial;
+
+  // A player who asked for the rematch (against the AI, one click is asking)
+  // is sent on to it even if they missed REMATCH_READY, e.g. after a dropped
+  // socket: in a human rematch the seat forfeits if they never arrive. Only a
+  // rematch made while this page is open counts: reopening an old result page
+  // later shows it, with a "Go to the new game" button.
+  const rematchTarget = room?.status === "finished" && myColor && room.rematchRoomId
+    && (room.isAi || room.rematch?.[myColor]) ? room.rematchRoomId : null;
+  const rematchOnOpen = useRef(undefined); // rematchRoomId in the first state seen
+  if (room && rematchOnOpen.current === undefined) rematchOnOpen.current = room.rematchRoomId ?? null;
+  useEffect(() => {
+    if (rematchTarget && rematchTarget !== rematchOnOpen.current) goToRoom(rematchTarget);
+  }, [rematchTarget, goToRoom]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
       room={room}
@@ -481,7 +519,13 @@ export default function Game() {
           <p style={S.muted}>{t("game.connecting")}</p>
         ) : room.status === "finished" ? (
           <>
-            <MatchResult room={room} myColor={myColor} />
+            <MatchResult
+              room={room}
+              myColor={myColor}
+              rematch={!room.tournamentId && isPlayer && (
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} requestEpoch={requestEpoch} />
+              )}
+            />
             {room.gameState && (
               <Board
                 gameState={room.gameState}
@@ -709,7 +753,68 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
   return label ? t("game.noticeWithType", { who, label }) : who;
 }
 
-function MatchResult({ room, myColor }) {
+// "Play again" under the match result. Against the computer one click starts
+// the new match. Between two players both must click: the first sees that
+// they are waiting (and can take it back), the other sees the offer.
+function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
+  const { t } = useI18n();
+  const opponent = myColor === "white" ? "black" : "white";
+  // What the request was sent against: a server error or reconnect since then
+  // (requestEpoch), or any change to the offers (e.g. the server recorded only
+  // ours because the other player had left), means no room is coming from it,
+  // so the button can be used again.
+  const requestKey = `${requestEpoch}:${!!room.rematch?.white}:${!!room.rematch?.black}`;
+  const [pendingKey, setPendingKey] = useState(null);
+  const pending = pendingKey === requestKey;
+
+  function request(type) {
+    if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
+    // Against the AI, or accepting the other player's offer, this click
+    // creates the room: show that until the server sends us on.
+    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingKey(requestKey);
+  }
+
+  if (room.rematchRoomId) {
+    return (
+      <div style={S.rematch}>
+        <button type="button" style={S.btnStart} onClick={() => onGoTo(room.rematchRoomId)}>
+          {t("result.rematchGoTo")}
+        </button>
+      </div>
+    );
+  }
+
+  const mine     = !room.isAi && room.rematch?.[myColor];
+  const theirs   = !room.isAi && room.rematch?.[opponent];
+  const name     = playerName(room, opponent, t);
+
+  if (mine) {
+    return (
+      <div style={S.rematch}>
+        <p style={S.rematchText} role="status">{t("result.rematchWaiting", { name })}</p>
+        <button type="button" style={S.btnRematchCancel} onClick={() => request("REMATCH_CANCEL")}>
+          {t("result.rematchCancel")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={S.rematch}>
+      {theirs && <p style={S.rematchText} role="status">{t("result.rematchOffered", { name })}</p>}
+      <button
+        type="button"
+        style={pending ? S.btnStartDis : S.btnStart}
+        disabled={pending}
+        onClick={() => request("REMATCH")}
+      >
+        {pending ? t("result.rematchCreating") : t("result.playAgain")}
+      </button>
+    </div>
+  );
+}
+
+function MatchResult({ room, myColor, rematch }) {
   const { t, winType } = useI18n();
   const r = room.matchResult;
   if (!r) return null;
@@ -736,6 +841,7 @@ function MatchResult({ room, myColor }) {
             {t("result.officialRules")}
           </a>
         </p>
+        {rematch}
         <Link to="/" style={{ color: "#a07840", fontSize: 14 }}>{t("common.backToHome")}</Link>
       </div>
     );
@@ -754,6 +860,7 @@ function MatchResult({ room, myColor }) {
         <div style={S.resultElo}>{t("result.yourElo", { elo: myEloAfter })}</div>
       )}
       {r.unrated && <div style={S.resultElo}>{t("game.notRated")}</div>}
+      {rematch}
       <Link to="/" style={{ color: "#a07840", fontSize: 14 }}>{t("common.backToHome")}</Link>
     </div>
   );
