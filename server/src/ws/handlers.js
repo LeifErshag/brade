@@ -784,14 +784,6 @@ function endMatchState(room) {
   room.gameState.legalMoves = [];
 }
 
-/**
- * handleGameOver — called whenever a game ends (win or resign).
- *
- * Change 2: match ends after `room.matchLength` games (fixed count).
- * Cumulative points decide the match winner; tie-break via §14 winRank.
- *
- * @param {boolean} [forceMatchOver=false]  true for RESIGN (ends match immediately)
- */
 // Whether the player in `color` is a guest (no users row). Guest seats are
 // marked with `playerInfo.isGuest`. Rooms created before that flag had exactly
 // one guest, recorded by `guestColor` (default black).
@@ -802,6 +794,14 @@ function isGuestSeat(room, color) {
   return room.hasGuest === true && (room.guestColor ?? "black") === color;
 }
 
+/**
+ * handleGameOver — called whenever a game ends (win or resign).
+ *
+ * Change 2: match ends after `room.matchLength` games (fixed count).
+ * Cumulative points decide the match winner; tie-break via §14 winRank.
+ *
+ * @param {boolean} [forceMatchOver=false]  true for RESIGN (ends match immediately)
+ */
 async function handleGameOver(redis, roomId, room, result, forceMatchOver = false) {
   clearExpectimaxCache(roomId);
   const { winner, winType, points, monk } = result;
