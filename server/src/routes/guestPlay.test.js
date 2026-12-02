@@ -37,6 +37,7 @@ const { default: gamesRouter } = await import("./games.js");
 const { default: usersRouter } = await import("./users.js");
 const { default: matchmakingRouter } = await import("./matchmaking.js");
 const { signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
+const { normalizeGuestName, isReservedGuestName } = await import("./guestName.js");
 const { default: express } = await import("express");
 
 let server, base;
@@ -83,11 +84,35 @@ describe("POST /api/guest", () => {
     expect(verifyAccessToken((await res.json()).token).display_name).toBe("Guest");
   });
 
-  test.each([["empty", "   "], ["too long", "x".repeat(31)], ["not a string", 42]])(
+  test.each([["empty", "   "], ["too long", "x".repeat(31)], ["not a string", 42],
+    ["only zero-width characters", "\u200B\u200D\uFEFF"]])(
     "rejects a name that is %s", async (_label, displayName) => {
       const res = await post("/api/guest", { displayName });
       expect(res.status).toBe(400);
     });
+
+  test("strips invisible characters and collapses whitespace", async () => {
+    const res = await post("/api/guest", { displayName: "\u202EKa\u200Blle\u00A0\u00A0 Anka\u0007" });
+    expect(res.status).toBe(200);
+    expect(verifyAccessToken((await res.json()).token).display_name).toBe("Kalle Anka");
+  });
+
+  test.each(["Computer", "computer", " COMPUTER ", "Com\u200Bputer", "\uFF23omputer", "Datorn", "dator"])(
+    "rejects the AI's name %j", async (displayName) => {
+      const res = await post("/api/guest", { displayName });
+      expect(res.status).toBe(400);
+      expect((await res.json()).issues[0].message).toBe("Name reserved");
+    });
+});
+
+describe("normalizeGuestName / isReservedGuestName", () => {
+  test("normalises full-width letters and keeps ordinary names", () => {
+    expect(normalizeGuestName("\uFF2B\uFF41\uFF4C\uFF4C\uFF45")).toBe("Kalle");
+    expect(normalizeGuestName("  Åsa  Öberg ")).toBe("Åsa Öberg");
+    expect(isReservedGuestName("Computer 2")).toBe(false);
+    expect(isReservedGuestName("Åsa")).toBe(false);
+    expect(isReservedGuestName("\u2060Computer")).toBe(true);
+  });
 });
 
 describe("POST /api/games/guest", () => {
@@ -131,6 +156,18 @@ test("POST /api/games/ai-guest uses the chosen name", async () => {
   expect(verifyAccessToken(token).display_name).toBe("Kalle");
   const room = JSON.parse(store.get(`room:${roomId}`));
   expect(room.playerInfo.white).toMatchObject({ display_name: "Kalle", isGuest: true });
+
+  // Unrated: the games row writes no ELO columns.
+  const insert = query.mock.calls.find(([s]) => /INSERT INTO games/.test(s));
+  expect(insert[0]).not.toMatch(/elo/i);
+  expect(insert[1]).toEqual([roomId, "00000000-0000-0000-0000-000000000001", 1]);
+});
+
+test("POST /api/games/ai-guest refuses the AI's name", async () => {
+  const res = await post("/api/games/ai-guest", { matchLength: 1, displayName: "computer" });
+  expect(res.status).toBe(400);
+  expect(store.size).toBe(0);
+  expect(query).not.toHaveBeenCalled();
 });
 
 describe("guest tokens on user-only routes", () => {

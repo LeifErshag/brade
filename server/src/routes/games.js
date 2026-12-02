@@ -206,10 +206,11 @@ router.post("/ai-guest", validate(CreateAiGuestGameSchema), asyncHandler(async (
     createdAt: Date.now(),
   };
 
-  // Persist game record — white_id NULL because guest has no DB user row
+  // Persist game record — white_id NULL because guest has no DB user row.
+  // Unrated, so no ELO columns are written (like other guest games).
   await query(
-    `INSERT INTO games (room_id, white_id, black_id, match_length, white_elo_before, black_elo_before)
-     VALUES ($1, NULL, $2, $3, NULL, 1200)`,
+    `INSERT INTO games (room_id, white_id, black_id, match_length)
+     VALUES ($1, NULL, $2, $3)`,
     [roomId, AI_USER_ID, matchLength]
   );
   const { rows: [gameRow] } = await query(

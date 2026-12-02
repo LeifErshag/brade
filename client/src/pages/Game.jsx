@@ -10,7 +10,7 @@ import LanguageToggle, { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
-import { GUEST_NAME_MAX, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -118,7 +118,7 @@ const S = {
 export default function Game() {
   const { roomId } = useParams();
   const { user, loading, token, authFetch } = useAuth();
-  const { t, winType } = useI18n();
+  const { t, msg, winType } = useI18n();
 
   // Guest session — persisted in sessionStorage so refresh doesn't kick them out
   const [guestToken, setGuestToken] = useState(
@@ -128,6 +128,7 @@ export default function Game() {
     () => sessionStorage.getItem(`guest_id_${roomId}`) ?? null
   );
   const [guestJoining, setGuestJoining] = useState(false);
+  const [guestJoinError, setGuestJoinError] = useState(null);
   const [guestName, setGuestName]       = useState(loadGuestName);
 
   const [room, setRoom]                     = useState(null);
@@ -235,6 +236,7 @@ export default function Game() {
     const displayName = guestName.trim();
     if (!displayName) return;
     setGuestJoining(true);
+    setGuestJoinError(null);
     try {
       const res = await fetch(`${API}/api/guest`, {
         method: "POST",
@@ -248,7 +250,11 @@ export default function Game() {
         sessionStorage.setItem(`guest_id_${roomId}`,    gid);
         setGuestToken(gt);
         setGuestId(gid);
+      } else {
+        setGuestJoinError(await guestNameError(res) ?? { key: "error.generic" });
       }
+    } catch {
+      setGuestJoinError({ key: "error.network" });
     } finally {
       setGuestJoining(false);
     }
@@ -414,6 +420,7 @@ export default function Game() {
         >
           {guestJoining ? t("common.joining") : t("game.playAsGuest")}
         </button>
+        {guestJoinError && <p style={S.errorMsg}>{msg(guestJoinError)}</p>}
         <p style={S.orDivider}>{t("game.orSignIn")}</p>
         <div style={S.loginRow}>
           <a href={`${API}/auth/google`} style={S.btnLogin}>Google</a>
