@@ -2,7 +2,7 @@
 // Postgres and Redis are replaced with in-memory fakes. A signed-out player
 // picks a name, which goes into their guest token; they can host a human lobby
 // (unrated, white_id NULL); and guest tokens are refused on routes that need a
-// users row.
+// users row (rated games, matchmaking, profile and tournaments).
 
 import { jest } from "@jest/globals";
 
@@ -36,6 +36,7 @@ const { default: guestRouter } = await import("./guest.js");
 const { default: gamesRouter } = await import("./games.js");
 const { default: usersRouter } = await import("./users.js");
 const { default: matchmakingRouter } = await import("./matchmaking.js");
+const { default: tournamentsRouter } = await import("./tournaments.js");
 const { signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
 const { normalizeGuestName, isReservedGuestName } = await import("./guestName.js");
 const { default: express } = await import("express");
@@ -49,6 +50,7 @@ beforeAll(async () => {
   app.use("/api/games", gamesRouter);
   app.use("/api/users", usersRouter);
   app.use("/api/matchmaking", matchmakingRouter);
+  app.use("/api/tournaments", tournamentsRouter);
   await new Promise((resolve) => { server = app.listen(0, resolve); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -180,6 +182,9 @@ describe("guest tokens on user-only routes", () => {
     ["GET",  "/api/users/me", null],
     ["PATCH", "/api/users/me", { display_name: "X" }],
     ["GET",  "/api/users/search?q=ab", null],
+    ["POST", "/api/tournaments", { name: "Cup" }],
+    ["POST", "/api/tournaments/55555555-5555-5555-5555-555555555555/join", {}],
+    ["POST", "/api/tournaments/55555555-5555-5555-5555-555555555555/start", {}],
   ])("%s %s is forbidden", async (method, path, body) => {
     const res = await fetch(`${base}${path}`, {
       method,
@@ -189,5 +194,48 @@ describe("guest tokens on user-only routes", () => {
     expect(res.status).toBe(403);
     expect((await res.json()).error).toBe("Forbidden");
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/games/:roomId", () => {
+  const HOST = "66666666-6666-6666-6666-666666666666";
+  const room = (status) => ({
+    roomId:      "ROOM0001",
+    status,
+    matchLength: 3,
+    players:     { white: HOST, black: null },
+    playerInfo:  { white: { display_name: "Host", avatar_url: null }, black: null },
+  });
+
+  test.each(["waiting", "playing"])(
+    "signed out: a %s room reports only that it exists", async (status) => {
+      store.set("room:ROOM0001", JSON.stringify(room(status)));
+      const res = await fetch(`${base}/api/games/ROOM0001`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ roomId: "ROOM0001", status });
+    });
+
+  test("signed out: a missing room is 404", async () => {
+    const res = await fetch(`${base}/api/games/NOPE0001`);
+    expect(res.status).toBe(404);
+  });
+
+  test("signed out: a malformed room id is 400", async () => {
+    const res = await fetch(`${base}/api/games/abc`);
+    expect(res.status).toBe(400);
+  });
+
+  test("an invalid token is still refused", async () => {
+    store.set("room:ROOM0001", JSON.stringify(room("waiting")));
+    const res = await fetch(`${base}/api/games/ROOM0001`, { headers: { Authorization: "Bearer nope" } });
+    expect(res.status).toBe(401);
+  });
+
+  test("with a token, a waiting room returns the full lobby info", async () => {
+    store.set("room:ROOM0001", JSON.stringify(room("waiting")));
+    const auth = { Authorization: `Bearer ${signGuestToken("44444444-4444-4444-4444-444444444444", "Kalle")}` };
+    const res = await fetch(`${base}/api/games/ROOM0001`, { headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ roomId: "ROOM0001", status: "waiting", matchLength: 3, players: { white: HOST } });
   });
 });

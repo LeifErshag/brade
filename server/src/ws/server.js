@@ -7,6 +7,7 @@ import { getRedis, keys, TTL } from "../db/redis.js";
 import { query } from "../db/postgres.js";
 import { withRoomLock } from "./roomLock.js";
 import { log } from "../log.js";
+import { startHeartbeat } from "./heartbeat.js";
 
 // rooms: Map<roomId, Set<{ws, userId}>>
 export const rooms = new Map();
@@ -41,7 +42,21 @@ export function initWebSocketServer(httpServer) {
     });
   });
 
+  // Terminates half-open sockets so their close handler runs (issue #249).
+  startHeartbeat(wss, { onTimeout: logHeartbeatTimeout });
+
   log.info("WebSocket server initialised");
+  return wss;
+}
+
+// Logs which player's socket missed its pong, when it has registered in a room.
+function logHeartbeatTimeout(ws) {
+  for (const [roomId, clients] of rooms) {
+    for (const c of clients) {
+      if (c.ws === ws) { log.info("WS heartbeat timeout", { roomId, userId: c.userId }); return; }
+    }
+  }
+  log.info("WS heartbeat timeout");
 }
 
 export async function handleConnection(ws, req) {
