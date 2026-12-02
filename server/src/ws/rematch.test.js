@@ -8,6 +8,9 @@
 // Redis, Postgres and the WebSocket layer are replaced with in-memory fakes.
 
 import { jest } from "@jest/globals";
+import jwt from "jsonwebtoken";
+
+process.env.JWT_ACCESS_SECRET = "test-access-secret";
 
 const store = new Map();
 const fakeRedis = {
@@ -20,6 +23,8 @@ const fakeRedis = {
 const query = jest.fn(async (sql) =>
   (/^SELECT id FROM games/.test(sql) ? { rows: [{ id: "new-game-uuid" }] } : { rows: [] }));
 const broadcasts = [];
+// Every socket send and state broadcast, in the order they happened.
+const events = [];
 
 jest.unstable_mockModule("../db/postgres.js", () => ({
   query,
@@ -39,7 +44,7 @@ jest.unstable_mockModule("./server.js", () => ({
   send:            (ws, payload) => ws?.send?.(JSON.stringify(payload)),
   sendToUser:      () => {},
   broadcastToRoom: (_roomId, payload) => broadcasts.push(payload),
-  broadcastState:  () => {},
+  broadcastState:  (roomId) => events.push({ broadcastState: roomId }),
 }));
 
 const { handleMessage, pendingForfeitCount, cancelDisconnectForfeit } = await import("./handlers.js");
@@ -89,7 +94,10 @@ async function getRoom(roomId) {
 
 function fakeWs() {
   const sent = [];
-  return { sent, readyState: 1 /* OPEN */, send: (s) => sent.push(JSON.parse(s)) };
+  return {
+    sent, readyState: 1 /* OPEN */,
+    send: (s) => { const m = JSON.parse(s); sent.push(m); events.push({ sent: m }); },
+  };
 }
 
 // Live sockets in the old room; REMATCH_READY is sent to the players' ones.
@@ -126,6 +134,7 @@ afterEach(() => {
 beforeEach(() => {
   store.clear();
   broadcasts.length = 0;
+  events.length = 0;
   query.mockClear();
   rooms.clear();
   for (const k of Object.keys(live)) delete live[k];
@@ -336,5 +345,114 @@ describe("refused", () => {
     expect(ws.sent).toEqual([{ type: "ERROR", message: "Rematch not available" }]);
     expect(roomCount()).toBe(1);
     expect((await getRoom(OLD)).rematch).toBeUndefined();
+  });
+});
+
+// A guest token expires a few hours after it was issued, so a guest who keeps
+// playing rematches gets a fresh one for the same identity with each new room,
+// sent only to that guest.
+describe("a guest's token", () => {
+  const SPECTATOR = "33333333-3333-3333-3333-333333333333";
+
+  function guestTokenOf(msg) {
+    return jwt.verify(msg.guestToken, process.env.JWT_ACCESS_SECRET);
+  }
+
+  function humanGuestRoom() {
+    return finishedRoom({
+      hasGuest: true,
+      players:    { white: WHITE, black: GUEST },
+      playerInfo: { white: { display_name: "Alice", avatar_url: null }, black: { display_name: "Gäst", avatar_url: null, isGuest: true } },
+    });
+  }
+
+  test("against the AI, the guest gets a fresh token for the same identity", async () => {
+    await putRoom(aiRoom({
+      createdBy: GUEST, hasGuest: true, guestColor: "white",
+      players:    { white: GUEST, black: AI_USER_ID },
+      playerInfo: { white: { display_name: "Gäst", avatar_url: null, isGuest: true }, black: AI_DISPLAY },
+    }));
+    const before = Math.floor(Date.now() / 1000);
+    await rematch(GUEST);
+
+    const { rematchRoomId } = await getRoom(OLD);
+    const [ready] = readySent(GUEST);
+    expect(ready).toMatchObject({ type: "REMATCH_READY", roomId: rematchRoomId });
+    const payload = guestTokenOf(ready);
+    expect(payload).toMatchObject({ sub: GUEST, isGuest: true, display_name: "Gäst" });
+    expect(payload.exp).toBeGreaterThanOrEqual(before + 4 * 3600);
+  });
+
+  test("a signed-in player gets no token", async () => {
+    await putRoom(aiRoom());
+    await rematch(WHITE);
+    expect(readySent(WHITE)[0].guestToken).toBeUndefined();
+  });
+
+  test("between two players, only the guest's own sockets get it", async () => {
+    connect(SPECTATOR);
+    const secondGuestSocket = fakeWs();
+    rooms.get(OLD).add({ ws: secondGuestSocket, userId: GUEST });
+    await putRoom(humanGuestRoom());
+    await rematch(WHITE);
+    await rematch(GUEST);
+
+    const { rematchRoomId } = await getRoom(OLD);
+    expect(readySent(WHITE)).toEqual([{ type: "REMATCH_READY", roomId: rematchRoomId }]);
+    expect(readySent(SPECTATOR)).toEqual([]);
+    const [ready] = readySent(GUEST);
+    expect(guestTokenOf(ready)).toMatchObject({ sub: GUEST, isGuest: true, display_name: "Gäst" });
+    expect(secondGuestSocket.sent.filter(m => m.type === "REMATCH_READY")).toEqual([ready]);
+    // Nothing else carries it: no broadcast to the room, no other message.
+    expect(JSON.stringify(broadcasts)).not.toContain(ready.guestToken);
+    for (const id of [WHITE, SPECTATOR]) {
+      expect(JSON.stringify(live[id].sent)).not.toContain(ready.guestToken);
+    }
+  });
+
+  test("a guest's later request for the made room brings a fresh token too", async () => {
+    await putRoom(humanGuestRoom());
+    await rematch(WHITE);
+    await rematch(GUEST);
+    const { rematchRoomId } = await getRoom(OLD);
+
+    const ws = fakeWs();
+    await rematch(GUEST, "REMATCH", ws);
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0]).toMatchObject({ type: "REMATCH_READY", roomId: rematchRoomId });
+    expect(guestTokenOf(ws.sent[0]).sub).toBe(GUEST);
+
+    const ws2 = fakeWs();
+    await rematch(WHITE, "REMATCH", ws2);
+    expect(ws2.sent).toEqual([{ type: "REMATCH_READY", roomId: rematchRoomId }]);
+  });
+
+  test("REMATCH_READY goes out before the state broadcast", async () => {
+    // So the page is sent on with the fresh token, not by seeing
+    // rematchRoomId in ROOM_STATE and copying the old one.
+    await putRoom(humanGuestRoom());
+    await rematch(WHITE);
+    events.length = 0;
+    await rematch(GUEST);
+    const firstBroadcast = events.findIndex(e => e.broadcastState === OLD);
+    const lastReady = events.map(e => e.sent?.type).lastIndexOf("REMATCH_READY");
+    expect(firstBroadcast).toBeGreaterThan(lastReady);
+    expect(lastReady).toBeGreaterThanOrEqual(0);
+  });
+
+  test("is never logged", async () => {
+    const lines = [];
+    const spies = ["log", "error", "warn", "info"].map(m =>
+      jest.spyOn(console, m).mockImplementation((...a) => lines.push(a.join(" "))));
+    try {
+      await putRoom(humanGuestRoom());
+      await rematch(WHITE);
+      await rematch(GUEST);
+    } finally {
+      spies.forEach(s => s.mockRestore());
+    }
+    const [ready] = readySent(GUEST);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join("\n")).not.toContain(ready.guestToken);
   });
 });
