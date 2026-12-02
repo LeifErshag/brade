@@ -181,12 +181,22 @@ export default function Game() {
   }, []);
 
   // "Play again": the server has made the new room. A guest keeps the same
-  // identity there, so their token is stored under the new room id too.
-  const goToRoom = useCallback((newRoomId) => {
+  // identity there. REMATCH_READY brings a guest a fresh token for that
+  // identity (the old one expires a few hours after it was issued), which is
+  // stored under the new room id. Without one, e.g. when the page is sent on
+  // by seeing rematchRoomId in ROOM_STATE, the old token is copied instead,
+  // but never over a token already stored for the new room, which may be the
+  // fresh one.
+  const goToRoom = useCallback((newRoomId, freshGuestToken) => {
     if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
     if (guestToken && guestId) {
-      sessionStorage.setItem(`guest_token_${newRoomId}`, guestToken);
-      sessionStorage.setItem(`guest_id_${newRoomId}`,    guestId);
+      const key = `guest_token_${newRoomId}`;
+      if (typeof freshGuestToken === "string" && freshGuestToken) {
+        sessionStorage.setItem(key, freshGuestToken);
+      } else if (!sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, guestToken);
+      }
+      sessionStorage.setItem(`guest_id_${newRoomId}`, guestId);
     }
     // Replace, not push: Back from the new game goes to where the player
     // came from, not to the old result page (which would send them on again).
@@ -196,7 +206,7 @@ export default function Game() {
   const handleMessage = useCallback((msg) => {
     switch (msg.type) {
       case "REMATCH_READY":
-        goToRoom(msg.roomId);
+        goToRoom(msg.roomId, msg.guestToken);
         break;
       case "ROOM_STATE":
         setRoom(msg.room);
@@ -245,6 +255,15 @@ export default function Game() {
     onClose: () => setWsStatus("disconnected"),
     onReconnecting: () => setWsStatus("reconnecting"),
   });
+
+  // "Go to the new game" on a result page reopened after the rematch was made.
+  // A guest asks the server again (REMATCH answers with REMATCH_READY and a
+  // fresh token); if the socket is down, or for a signed-in player, go
+  // straight there.
+  const goToRematch = useCallback((newRoomId) => {
+    if (guestToken && !token && send({ type: "REMATCH" })) return;
+    goToRoom(newRoomId);
+  }, [guestToken, token, send, goToRoom]);
 
   // Debounced user search
   useEffect(() => {
@@ -530,7 +549,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} requestEpoch={requestEpoch} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} />
               )}
             />
             {room.gameState && (

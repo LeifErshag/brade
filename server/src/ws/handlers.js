@@ -9,6 +9,7 @@ import { advanceTournament } from "../game/tournament.js";
 import { compareMatch } from "../game/scoring.js";
 import { withRoomLock } from "./roomLock.js";
 import { createAiRoom, createTutorialRoom, newRoomId } from "../game/rooms.js";
+import { signGuestToken } from "../auth/tokens.js";
 import { dropExpiredRematch } from "./rematchRoom.js";
 import { log } from "../log.js";
 
@@ -303,7 +304,7 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       // The new room has its own TTL and can expire before this one (every
       // connect here resets this room's); a request then starts afresh.
       if (room.rematchRoomId && !(await dropExpiredRematch(redis, roomId, room))) {
-        ws && send(ws, { type: "REMATCH_READY", roomId: room.rematchRoomId });
+        ws && send(ws, rematchReady(room, color, room.rematchRoomId));
         break;
       }
       if (!room.isAi) {
@@ -349,13 +350,20 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       if (!room.isAi) {
         for (const c of ["white", "black"]) scheduleDisconnectForfeit(rematchId, c, room.players[c]);
       }
-      broadcastState(roomId, room);
       // Only the two players are moved on; spectators stay on the result.
+      // Sent before the state broadcast, so a player's page is sent on by
+      // REMATCH_READY (with a guest's fresh token) rather than by seeing
+      // rematchRoomId in ROOM_STATE first. Each message goes only to that
+      // seat's own sockets: a guest token is never sent to anyone else.
+      const ready = {};
       for (const c of rooms.get(roomId) ?? []) {
-        if (c.userId === room.players.white || c.userId === room.players.black) {
-          send(c.ws, { type: "REMATCH_READY", roomId: rematchId });
-        }
+        const seat = c.userId === room.players.white ? "white"
+                   : c.userId === room.players.black ? "black" : null;
+        if (!seat) continue;
+        ready[seat] ??= rematchReady(room, seat, rematchId);
+        send(c.ws, ready[seat]);
       }
+      broadcastState(roomId, room);
       log.info("Rematch created", { roomId, userId, newRoomId: rematchId });
       break;
     }
@@ -374,6 +382,20 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
     default:
       ws && send(ws, { type: "ERROR", message: "Unknown message type" });
   }
+}
+
+// REMATCH_READY for the player in `color`. A guest's token is only valid for
+// a few hours, and a guest who keeps playing rematches would otherwise carry
+// the first one into every new room until it expires and the new room's
+// WebSocket is refused. So each rematch hands a guest a fresh token for the
+// same guest id and name. Never logged; the caller sends it only to that
+// player's own sockets.
+function rematchReady(room, color, rematchId) {
+  const msg = { type: "REMATCH_READY", roomId: rematchId };
+  if (isGuestSeat(room, color)) {
+    msg.guestToken = signGuestToken(room.players[color], room.playerInfo?.[color]?.display_name ?? "Guest");
+  }
+  return msg;
 }
 
 // The room for a human-vs-human rematch: same players in the same seats,
