@@ -24,19 +24,24 @@ export const DISCONNECT_FORFEIT_MS = 60_000;
 
 // delayMs lets the close handler count the forfeit delay from the moment the
 // socket dropped rather than from when its Redis read finished.
-export function scheduleDisconnectForfeit(roomId, color, userId, delayMs = DISCONNECT_FORFEIT_MS) {
+// neverConnected marks a seat whose player has not yet connected to the room
+// at all (a new human rematch room). Connecting deletes the entry, so the mark
+// only lasts until the player first arrives.
+export function scheduleDisconnectForfeit(
+  roomId, color, userId, delayMs = DISCONNECT_FORFEIT_MS, { neverConnected = false } = {},
+) {
   const key = `${roomId}:${color}`;
   clearTimeout(forfeitTimers.get(key)?.timer);
   const token = {};
   const timer = setTimeout(async () => {
     // Caught here: an unhandled rejection from a timer would kill the process.
     try {
-      await withRoomLock(roomId, () => forfeitIfStillDisconnected(roomId, userId, key, token));
+      await withRoomLock(roomId, () => forfeitIfStillDisconnected(roomId, color, userId, key, token));
     } catch (err) {
       log.error("Disconnect forfeit error", { roomId, userId, err });
     }
   }, Math.max(0, delayMs));
-  forfeitTimers.set(key, { timer, token });
+  forfeitTimers.set(key, { timer, token, neverConnected });
 }
 
 // Runs under the room's lock. Once the timer has fired, clearTimeout can no
@@ -49,16 +54,47 @@ export function scheduleDisconnectForfeit(roomId, color, userId, delayMs = DISCO
 // - if the player has a registered connection in this room now, they are back.
 // In either case nothing is forfeited. Calls handleRoomMessage directly, not
 // handleMessage, because this section already holds the lock (DEADLOCK RULE).
-async function forfeitIfStillDisconnected(roomId, userId, key, token) {
-  if (forfeitTimers.get(key)?.token !== token) return;
+//
+// If neither player has ever connected to the room (both seats of a new
+// rematch room are still marked neverConnected and neither is here), nobody
+// is to blame more than the other: both timers fire at about the same time
+// and whichever ran first would hand that player alone a rated loss. The
+// match is voided instead (voidUnplayedMatch).
+async function forfeitIfStillDisconnected(roomId, color, userId, key, token) {
+  const entry = forfeitTimers.get(key);
+  if (entry?.token !== token) return;
   forfeitTimers.delete(key);
-  const reconnected = [...(rooms.get(roomId) ?? [])].some(c => c.userId === userId);
-  if (reconnected) return;
+  const isHere = (id) => [...(rooms.get(roomId) ?? [])].some(c => c.userId === id);
+  if (isHere(userId)) return;
   const raw = await getRedis().get(keys.room(roomId));
   if (!raw) return;
-  if (JSON.parse(raw).status !== "playing") return;
+  const room = JSON.parse(raw);
+  if (room.status !== "playing") return;
+  const other = forfeitTimers.get(`${roomId}:${opp(color)}`);
+  if (entry.neverConnected && other?.neverConnected && !isHere(room.players[opp(color)])) {
+    cancelDisconnectForfeit(roomId, opp(color));
+    await voidUnplayedMatch(getRedis(), roomId, room);
+    return;
+  }
   // Force a resign for the disconnected player
   await handleRoomMessage({ msg: { type: "RESIGN", forfeit: true }, userId, roomId, ws: null });
+}
+
+// Ends a match that neither player ever arrived at, with no winner and no
+// rating change. Nothing is written to Postgres: the games row keeps
+// ended_at NULL, like a lobby that was never played, so it stays out of
+// match history and stats. The room is kept (finished, with a voided
+// result) so a player who follows the old result page's link later sees
+// what happened instead of a missing room.
+async function voidUnplayedMatch(redis, roomId, room) {
+  room.status      = "finished";
+  endMatchState(room);
+  room.matchResult = { winner: null, voided: true, unrated: true, score: room.score };
+  await saveRoom(redis, roomId, room);
+  broadcastState(roomId, room);
+  log.info("Match voided: neither player arrived", {
+    roomId, white: room.players.white, black: room.players.black,
+  });
 }
 
 export function cancelDisconnectForfeit(roomId, color) {
@@ -342,9 +378,13 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       // cannot leave an unreachable room that forfeits someone. Nobody is
       // connected to the new room yet, so no socket close would forfeit a
       // player who never arrives (e.g. a half-open socket kept their offer
-      // alive). Connecting cancels it (connectToRoom in server.js).
+      // alive). Connecting cancels it (connectToRoom in server.js). If neither
+      // player ever arrives, the match is voided rather than forfeited by
+      // whoever's timer runs first (forfeitIfStillDisconnected).
       if (!room.isAi) {
-        for (const c of ["white", "black"]) scheduleDisconnectForfeit(rematchId, c, room.players[c]);
+        for (const c of ["white", "black"]) {
+          scheduleDisconnectForfeit(rematchId, c, room.players[c], DISCONNECT_FORFEIT_MS, { neverConnected: true });
+        }
       }
       broadcastState(roomId, room);
       // Only the two players are moved on; spectators stay on the result.
@@ -439,7 +479,11 @@ async function startMatch(redis, roomId, room) {
     `SELECT id FROM games WHERE room_id = $1`, [roomId]
   );
   if (!gameRow) {
-    log.error("Match start: no games row", { roomId, createdBy: room.createdBy });
+    // userId: the host, who is the one starting a lobby (START_GAME checks
+    // that); both players' ids too, so either player's search finds it.
+    log.error("Match start: no games row", {
+      roomId, userId: room.createdBy, white: room.players.white, black: room.players.black,
+    });
     return false;
   }
 

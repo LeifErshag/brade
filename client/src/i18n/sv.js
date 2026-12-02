@@ -228,6 +228,8 @@ export default {
     rematchOffered: "{name} vill spela igen",
     rematchGoTo: "Till det nya spelet",
     rematchCreating: "Startar nytt spel…",
+    voided: "Matchen spelades inte",
+    voidedDetail: "Ingen av spelarna kom, så den räknas inte i statistiken.",
   },
 
   board: {

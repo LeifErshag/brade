@@ -299,10 +299,15 @@ export default function Game() {
   const rematchTarget = room?.status === "finished" && myColor && room.rematchRoomId
     && (room.isAi || room.rematch?.[myColor]) ? room.rematchRoomId : null;
   const rematchOnOpen = useRef(undefined); // rematchRoomId in the first state seen
-  if (room && rematchOnOpen.current === undefined) rematchOnOpen.current = room.rematchRoomId ?? null;
+  const roomLoaded    = !!room;
+  const rematchRoomId = room?.rematchRoomId ?? null;
   useEffect(() => {
+    if (!roomLoaded) return;
+    // Recorded here, in the same run as the check below, so the first state
+    // seen never counts as a rematch made while the page was open.
+    if (rematchOnOpen.current === undefined) rematchOnOpen.current = rematchRoomId;
     if (rematchTarget && rematchTarget !== rematchOnOpen.current) goToRoom(rematchTarget);
-  }, [rematchTarget, goToRoom]);
+  }, [roomLoaded, rematchRoomId, rematchTarget, goToRoom]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
       room={room}
@@ -764,14 +769,19 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
   // ours because the other player had left), means no room is coming from it,
   // so the button can be used again.
   const requestKey = `${requestEpoch}:${!!room.rematch?.white}:${!!room.rematch?.black}`;
-  const [pendingKey, setPendingKey] = useState(null);
-  const pending = pendingKey === requestKey;
+  const [sent, setSent] = useState(null); // { key, creating }
+  const pending  = sent?.key === requestKey;
+  const creating = pending && sent.creating;
 
   function request(type) {
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
-    // Against the AI, or accepting the other player's offer, this click
-    // creates the room: show that until the server sends us on.
-    if (type === "REMATCH" && (room.isAi || room.rematch?.[opponent])) setPendingKey(requestKey);
+    // The button stays disabled until the server answers, so a double click
+    // sends one request. Against the AI, or accepting the other player's
+    // offer, this click creates the room: say so until the server sends us
+    // on. A first offer just waits for the state that shows it.
+    if (type === "REMATCH") {
+      setSent({ key: requestKey, creating: !!(room.isAi || room.rematch?.[opponent]) });
+    }
   }
 
   if (room.rematchRoomId) {
@@ -808,7 +818,7 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
         disabled={pending}
         onClick={() => request("REMATCH")}
       >
-        {pending ? t("result.rematchCreating") : t("result.playAgain")}
+        {creating ? t("result.rematchCreating") : t("result.playAgain")}
       </button>
     </div>
   );
@@ -823,6 +833,18 @@ function MatchResult({ room, myColor, rematch }) {
   const winLabel   = r.winType ? winType(r.winType) : "";
 
   const myEloAfter = myColor === "white" ? r.whiteEloAfter : r.blackEloAfter;
+
+  // Neither player arrived at a new rematch: no winner, nothing recorded.
+  if (r.voided) {
+    return (
+      <div style={S.resultBanner}>
+        <div style={S.resultTitle}>{t("result.voided")}</div>
+        <div style={S.resultElo}>{t("result.voidedDetail")}</div>
+        {rematch}
+        <Link to="/" style={{ color: "#a07840", fontSize: 14 }}>{t("common.backToHome")}</Link>
+      </div>
+    );
+  }
 
   if (room.isTutorial) {
     // A spectator sees who actually won; black is always the computer.
