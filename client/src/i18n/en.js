@@ -150,7 +150,10 @@ export default {
   home: {
     activeGamesLabel: "Games in progress",
     activeInRoom: "You are active in room {roomId}",
-    activeVs: "Against {name} · score {mine}–{their}",
+    activeVs: "Against {name} · {length} · score {mine}–{their}",
+    activeVsAi: "Against the computer · {length} · score {mine}–{their}",
+    activeLengthOne: "1 game",
+    activeLengthGames: "{n} games",
     rejoin: "Rejoin",
     subtitle: "Swedish Tables",
     learn: "Learn to play",
