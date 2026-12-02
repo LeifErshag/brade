@@ -97,6 +97,7 @@ export default {
     "Waiting for opponent": "Väntar på en motspelare",
     "Both players must be ready": "Båda spelarna måste vara redo",
     "Game record not found": "Partiet hittades inte",
+    "Rematch not available": "Det går inte att spela igen här",
     "Invalid targetUserId": "Ogiltig spelare att bjuda in",
     "Not rolling phase": "Det är inte dags att slå",
     "Not your turn": "Det är inte din tur",
@@ -224,6 +225,12 @@ export default {
     tutorialLost: "Datorn vann övningspartiet",
     tutorialNotRated: "Övningspartier räknas inte i statistiken.",
     officialRules: "Läs de fullständiga officiella reglerna ↗",
+    playAgain: "Spela igen",
+    rematchWaiting: "Väntar på att {name} ska vilja spela igen…",
+    rematchCancel: "Avbryt",
+    rematchOffered: "{name} vill spela igen",
+    rematchGoTo: "Till det nya spelet",
+    rematchCreating: "Startar nytt spel…",
   },
 
   board: {

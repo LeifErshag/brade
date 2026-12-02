@@ -97,6 +97,7 @@ export default {
     "Waiting for opponent": "Waiting for an opponent",
     "Both players must be ready": "Both players must be ready",
     "Game record not found": "Game record not found",
+    "Rematch not available": "Play again is not available here",
     "Invalid targetUserId": "Invalid player to invite",
     "Not rolling phase": "It is not time to roll",
     "Not your turn": "It is not your turn",
@@ -224,6 +225,12 @@ export default {
     tutorialLost: "The computer won the practice game",
     tutorialNotRated: "Practice games don’t count in the statistics.",
     officialRules: "Read the full official rules ↗",
+    playAgain: "Play again",
+    rematchWaiting: "Waiting for {name} to play again…",
+    rematchCancel: "Cancel",
+    rematchOffered: "{name} wants to play again",
+    rematchGoTo: "Go to the new game",
+    rematchCreating: "Starting a new game…",
   },
 
   board: {
