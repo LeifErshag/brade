@@ -73,7 +73,7 @@ async function forfeitIfStillDisconnected(roomId, color, userId, key, token) {
   const other = forfeitTimers.get(`${roomId}:${opp(color)}`);
   if (entry.neverConnected && other?.neverConnected && !isHere(room.players[opp(color)])) {
     cancelDisconnectForfeit(roomId, opp(color));
-    await voidUnplayedMatch(getRedis(), roomId, room);
+    await voidUnplayedMatch(getRedis(), roomId, room, userId);
     return;
   }
   // Force a resign for the disconnected player
@@ -85,15 +85,16 @@ async function forfeitIfStillDisconnected(roomId, color, userId, key, token) {
 // ended_at NULL, like a lobby that was never played, so it stays out of
 // match history and stats. The room is kept (finished, with a voided
 // result) so a player who follows the old result page's link later sees
-// what happened instead of a missing room.
-async function voidUnplayedMatch(redis, roomId, room) {
+// what happened instead of a missing room. userId is the player whose
+// forfeit timer fired, for the log line.
+async function voidUnplayedMatch(redis, roomId, room, userId) {
   room.status      = "finished";
   endMatchState(room);
   room.matchResult = { winner: null, voided: true, unrated: true, score: room.score };
   await saveRoom(redis, roomId, room);
   broadcastState(roomId, room);
   log.info("Match voided: neither player arrived", {
-    roomId, white: room.players.white, black: room.players.black,
+    userId, roomId, white: room.players.white, black: room.players.black,
   });
 }
 

@@ -770,10 +770,15 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
   // so the button can be used again.
   const requestKey = `${requestEpoch}:${!!room.rematch?.white}:${!!room.rematch?.black}`;
   const [sent, setSent] = useState(null); // { key, creating }
+  // Forget the request as soon as the key moves on. Otherwise the offers
+  // could come back round to the same values (offer, then take it back) and
+  // the old request would keep the button disabled for good.
+  if (sent && sent.key !== requestKey) setSent(null);
   const pending  = sent?.key === requestKey;
   const creating = pending && sent.creating;
 
   function request(type) {
+    if (type === "REMATCH" && pending) return;
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
     // The button stays disabled until the server answers, so a double click
     // sends one request. Against the AI, or accepting the other player's
