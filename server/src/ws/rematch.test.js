@@ -323,6 +323,50 @@ describe("between two players", () => {
   });
 });
 
+describe("a rematch room that has expired (issue #247)", () => {
+  // The old room outlived the room it points at: its TTL is reset by every
+  // connect, the new room's is not.
+  const GONE = "GONEROOM";
+
+  test("against the AI, a request makes a new room instead of sending to the old one", async () => {
+    await putRoom(aiRoom({ rematchRoomId: GONE }));
+    await rematch(WHITE);
+
+    const old = await getRoom(OLD);
+    expect(old.rematchRoomId).toMatch(/^[A-Z0-9]{8}$/);
+    expect(old.rematchRoomId).not.toBe(GONE);
+    expect(await getRoom(old.rematchRoomId)).toMatchObject({ isAi: true, status: "playing" });
+    expect(readySent(WHITE)).toEqual([{ type: "REMATCH_READY", roomId: old.rematchRoomId }]);
+  });
+
+  test("between players, the old offers are forgotten and a request is a new offer", async () => {
+    await putRoom(finishedRoom({ rematchRoomId: GONE, rematch: { white: true, black: true } }));
+    await rematch(WHITE);
+
+    const old = await getRoom(OLD);
+    expect(old.rematchRoomId).toBeUndefined();
+    expect(old.rematch).toEqual({ white: true, black: false });
+    expect(readySent(WHITE)).toEqual([]);
+    expect(roomCount()).toBe(1);
+
+    await rematch(BLACK);
+    const { rematchRoomId } = await getRoom(OLD);
+    expect(rematchRoomId).toMatch(/^[A-Z0-9]{8}$/);
+    expect(await getRoom(rematchRoomId)).toMatchObject({ status: "playing", players: { white: WHITE, black: BLACK } });
+  });
+
+  test("a rematch room that still exists is not replaced", async () => {
+    await putRoom(aiRoom({ rematchRoomId: "LIVEROOM" }));
+    await putRoom({ roomId: "LIVEROOM", status: "playing" });
+    const ws = fakeWs();
+    await rematch(WHITE, "REMATCH", ws);
+
+    expect(ws.sent).toEqual([{ type: "REMATCH_READY", roomId: "LIVEROOM" }]);
+    expect((await getRoom(OLD)).rematchRoomId).toBe("LIVEROOM");
+    expect(roomCount()).toBe(2);
+  });
+});
+
 describe("refused", () => {
   test.each([
     ["a match still playing", finishedRoom({ status: "playing" }), WHITE],
