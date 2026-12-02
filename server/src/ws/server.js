@@ -243,6 +243,19 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
     const freshRaw = await getRedis().get(keys.room(roomId)).catch(() => null);
     if (!freshRaw) return;
     const freshRoom = JSON.parse(freshRaw);
+    // A player who leaves the result page takes back their "play again"
+    // offer, so the other player cannot start a match against someone who
+    // is gone. The handler re-checks, under the lock, that they really have
+    // no connection left (a quick reconnect keeps the offer).
+    if (freshRoom.status === "finished") {
+      const seat = freshRoom.players.white === userId ? "white"
+                 : freshRoom.players.black === userId ? "black" : null;
+      if (seat && freshRoom.rematch?.[seat] && !freshRoom.rematchRoomId) {
+        handleMessage({ msg: { type: "REMATCH_CANCEL" }, userId, roomId, ws: null })
+          .catch(err => log.error("Rematch cancel error", { roomId, userId, err }));
+      }
+      return;
+    }
     if (freshRoom.status !== "playing") return;
     const dc = freshRoom.players.white === userId ? "white"
              : freshRoom.players.black === userId ? "black" : null;
