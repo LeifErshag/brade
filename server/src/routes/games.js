@@ -326,7 +326,14 @@ router.get("/active", requireUser, asyncHandler(async (req, res) => {
 }));
 
 // ── GET /api/games/:roomId — get room info ────────────────────────────────────
-router.get("/:roomId", requireAuth, asyncHandler(async (req, res) => {
+// Without an Authorization header the caller is a signed-out player about to
+// join as a guest: they only learn whether the room exists (and its status),
+// so a mistyped code fails before they pick a name. A header that is present
+// must be valid, as before.
+const authIfPresent = (req, res, next) =>
+  (req.headers.authorization ? requireAuth(req, res, next) : next());
+
+router.get("/:roomId", authIfPresent, asyncHandler(async (req, res) => {
   const { roomId } = req.params;
   if (!/^[A-Z0-9]{8}$/.test(roomId)) {
     return res.status(400).json({ error: "Invalid room ID" });
@@ -335,6 +342,7 @@ router.get("/:roomId", requireAuth, asyncHandler(async (req, res) => {
   const raw = await redis.get(keys.room(roomId));
   if (!raw) return res.status(404).json({ error: "Room not found or expired" });
   const room = JSON.parse(raw);
+  if (!req.userId) return res.json({ roomId, status: room.status });
   const isParticipant = [room.players.white, room.players.black].includes(req.userId);
   if (!isParticipant && room.status !== "waiting") {
     return res.status(403).json({ error: "Forbidden" });

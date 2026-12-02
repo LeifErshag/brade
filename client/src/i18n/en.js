@@ -162,6 +162,7 @@ export default {
     playAsGuest: "Play as guest",
     guestNameLabel: "Your name",
     guestNamePlaceholder: "Your name",
+    guestNameNeeded: "Enter your name to create a game or play the AI.",
     guestHint: "Guest games don’t count in the statistics. Sign in to get an ELO rating and appear on the leaderboard.",
     findMatch: "Find a match",
     findMatchButton: "Find Match",

@@ -30,6 +30,7 @@ process.env.JWT_ACCESS_SECRET = "test-access-secret";
 const { initWebSocketServer, handleConnection, rooms, userConnections, inFlightConnections } =
   await import("./server.js");
 const { cancelDisconnectForfeit, scheduleDisconnectForfeit } = await import("./handlers.js");
+const { query } = await import("../db/postgres.js");
 const { signAccessToken, signGuestToken } = await import("../auth/tokens.js");
 const { WebSocketServer } = await import("ws");
 
@@ -279,5 +280,21 @@ describe("auto-assigned black seat when the client disconnects mid-connect", () 
     expect(saved().players.black).toBe(USER_ID);
     expect(saved().playerInfo.black).toEqual({ display_name: "Bob", avatar_url: null });
     expect(rooms.get("ABCD1234").size).toBe(1);
+  });
+
+  test("a guest joiner is seated under its token's name and marked as a guest", async () => {
+    query.mockClear();
+    const ws = fakeWs();
+
+    await handleConnection(ws, fakeReq(signGuestToken(USER_ID, "Gus")));
+
+    expect(saved().players.black).toBe(USER_ID);
+    expect(saved().playerInfo.black).toEqual({ display_name: "Gus", avatar_url: null, isGuest: true });
+    expect(saved().playerInfo.white).toEqual({ display_name: "Host", avatar_url: null });
+    expect(saved().hasGuest).toBe(true);
+    // A guest has no users row, so none is looked up.
+    expect(query).not.toHaveBeenCalled();
+    const sent = JSON.parse(ws.send.mock.calls.at(-1)[0]);
+    expect(sent.room.playerInfo.black.isGuest).toBe(true);
   });
 });
