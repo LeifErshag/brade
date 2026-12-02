@@ -4,7 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { OFFICIAL_RULES_URL } from "../components/RulesContent.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
-import { GUEST_NAME_MAX, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -53,6 +53,7 @@ const S = {
     borderRadius: 6, padding: "8px 12px", fontSize: 13, width: 200, outline: "none",
   },
   error: { color: "#c0392b", fontSize: 12, marginTop: 6 },
+  hint:  { color: "#a07840", fontSize: 12, marginTop: 8 },
   activeBox: {
     margin: "24px auto 0", maxWidth: 420, padding: "14px 16px",
     border: "1px solid #e8b86d", borderRadius: 10, background: "#3a1a00",
@@ -180,7 +181,7 @@ export default function Home() {
           sessionStorage.setItem(`guest_id_${data.roomId}`,    data.guestId);
           navigate(`/game/${data.roomId}`);
         } else {
-          setCreateError({ key: "error.couldNotStart" });
+          setCreateError(await guestNameError(res) ?? { key: "error.couldNotStart" });
         }
       } else {
         const res = await authFetch("/api/games", {
@@ -258,7 +259,7 @@ export default function Home() {
       } else if (res.status === 401) {
         setCreateError({ key: "error.sessionExpired" });
       } else {
-        setCreateError({ key: "error.couldNotStart" });
+        setCreateError((isGuest && await guestNameError(res)) || { key: "error.couldNotStart" });
       }
     } catch {
       setCreateError({ key: "error.network" });
@@ -274,14 +275,17 @@ export default function Home() {
       return;
     }
     setJoinError(null);
-    // Signed out: the game page asks for a name and joins as a guest. (The room
-    // lookup below needs a signed-in user.)
-    if (isGuest) { navigate(`/game/${code}`); return; }
     setJoining(true);
     try {
-      const res = await authFetch(`/api/games/${code}`);
+      // Signed out, the lookup only says whether the room exists; the game
+      // page then asks for a name and joins as a guest.
+      const res = isGuest
+        ? await fetch(`${API}/api/games/${code}`)
+        : await authFetch(`/api/games/${code}`);
       if (res.ok) {
         navigate(`/game/${code}`);
+      } else if (res.status === 404) {
+        setJoinError({ key: "home.roomNotFound" });
       } else {
         const body = await res.json().catch(() => ({}));
         setJoinError(body.error ? { server: body.error } : { key: "home.roomNotFound" });
@@ -321,10 +325,13 @@ export default function Home() {
                   <div>
                     <p style={S.activeText}>{t("home.activeInRoom", { roomId: g.roomId })}</p>
                     <p style={S.activeSub}>
-                      {t("home.activeVs", {
-                        name:  g.opponentName || "?",
-                        mine:  g.score?.[g.color] ?? 0,
-                        their: g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
+                      {t(g.isAi ? "home.activeVsAi" : "home.activeVs", {
+                        name:   g.opponentName || "?",
+                        length: g.matchLength > 1
+                          ? t("home.activeLengthGames", { n: g.matchLength })
+                          : t("home.activeLengthOne"),
+                        mine:   g.score?.[g.color] ?? 0,
+                        their:  g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
                       })}
                     </p>
                   </div>
@@ -463,13 +470,26 @@ export default function Home() {
                   </select>
                 </div>
                 <div style={{ ...S.playRow, marginTop: 12 }}>
-                  <button onClick={handleCreate} disabled={creating || !trimmedGuestName} style={S.btnPrimary}>
+                  <button
+                    onClick={handleCreate}
+                    disabled={creating || !trimmedGuestName}
+                    aria-describedby={trimmedGuestName ? undefined : "guest-name-needed"}
+                    style={S.btnPrimary}
+                  >
                     {creating ? t("common.creating") : t("home.createButton")}
                   </button>
-                  <button onClick={handleCreateAi} disabled={creatingAi || !trimmedGuestName} style={S.btnPrimary}>
+                  <button
+                    onClick={handleCreateAi}
+                    disabled={creatingAi || !trimmedGuestName}
+                    aria-describedby={trimmedGuestName ? undefined : "guest-name-needed"}
+                    style={S.btnPrimary}
+                  >
                     {creatingAi ? t("common.starting") : t("home.playAi")}
                   </button>
                 </div>
+                {!trimmedGuestName && (
+                  <p id="guest-name-needed" style={S.hint}>{t("home.guestNameNeeded")}</p>
+                )}
                 {createError && <p style={S.error}>{msg(createError)}</p>}
 
                 <p style={{ ...S.sectionLabel, marginTop: 20 }}>{t("home.joinWithCode")}</p>
@@ -485,7 +505,9 @@ export default function Home() {
                     }}
                     onKeyDown={e => e.key === "Enter" && handleJoin()}
                   />
-                  <button onClick={handleJoin} style={S.btnPrimary}>{t("common.join")}</button>
+                  <button onClick={handleJoin} disabled={joining} style={S.btnPrimary}>
+                    {joining ? t("common.joining") : t("common.join")}
+                  </button>
                 </div>
                 {joinError && <p style={S.error}>{msg(joinError)}</p>}
 

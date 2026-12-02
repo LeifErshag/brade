@@ -10,7 +10,7 @@ import LanguageToggle, { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
-import { GUEST_NAME_MAX, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -121,7 +121,7 @@ const S = {
 export default function Game() {
   const { roomId } = useParams();
   const { user, loading, token, authFetch } = useAuth();
-  const { t, winType } = useI18n();
+  const { t, msg, winType } = useI18n();
   const navigate = useNavigate();
 
   // Guest session — persisted in sessionStorage so refresh doesn't kick them out
@@ -132,6 +132,7 @@ export default function Game() {
     () => sessionStorage.getItem(`guest_id_${roomId}`) ?? null
   );
   const [guestJoining, setGuestJoining] = useState(false);
+  const [guestJoinError, setGuestJoinError] = useState(null);
   const [guestName, setGuestName]       = useState(loadGuestName);
 
   const [room, setRoom]                     = useState(null);
@@ -180,12 +181,22 @@ export default function Game() {
   }, []);
 
   // "Play again": the server has made the new room. A guest keeps the same
-  // identity there, so their token is stored under the new room id too.
-  const goToRoom = useCallback((newRoomId) => {
+  // identity there. REMATCH_READY brings a guest a fresh token for that
+  // identity (the old one expires a few hours after it was issued), which is
+  // stored under the new room id. Without one, e.g. when the page is sent on
+  // by seeing rematchRoomId in ROOM_STATE, the old token is copied instead,
+  // but never over a token already stored for the new room, which may be the
+  // fresh one.
+  const goToRoom = useCallback((newRoomId, freshGuestToken) => {
     if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
     if (guestToken && guestId) {
-      sessionStorage.setItem(`guest_token_${newRoomId}`, guestToken);
-      sessionStorage.setItem(`guest_id_${newRoomId}`,    guestId);
+      const key = `guest_token_${newRoomId}`;
+      if (typeof freshGuestToken === "string" && freshGuestToken) {
+        sessionStorage.setItem(key, freshGuestToken);
+      } else if (!sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, guestToken);
+      }
+      sessionStorage.setItem(`guest_id_${newRoomId}`, guestId);
     }
     // Replace, not push: Back from the new game goes to where the player
     // came from, not to the old result page (which would send them on again).
@@ -195,7 +206,7 @@ export default function Game() {
   const handleMessage = useCallback((msg) => {
     switch (msg.type) {
       case "REMATCH_READY":
-        goToRoom(msg.roomId);
+        goToRoom(msg.roomId, msg.guestToken);
         break;
       case "ROOM_STATE":
         setRoom(msg.room);
@@ -245,6 +256,15 @@ export default function Game() {
     onReconnecting: () => setWsStatus("reconnecting"),
   });
 
+  // "Go to the new game" on a result page reopened after the rematch was made.
+  // A guest asks the server again (REMATCH answers with REMATCH_READY and a
+  // fresh token); if the socket is down, or for a signed-in player, go
+  // straight there.
+  const goToRematch = useCallback((newRoomId) => {
+    if (guestToken && !token && send({ type: "REMATCH" })) return;
+    goToRoom(newRoomId);
+  }, [guestToken, token, send, goToRoom]);
+
   // Debounced user search
   useEffect(() => {
     if (searchQuery.length < 2) { setSearchResults([]); return; }
@@ -260,6 +280,7 @@ export default function Game() {
     const displayName = guestName.trim();
     if (!displayName) return;
     setGuestJoining(true);
+    setGuestJoinError(null);
     try {
       const res = await fetch(`${API}/api/guest`, {
         method: "POST",
@@ -273,7 +294,11 @@ export default function Game() {
         sessionStorage.setItem(`guest_id_${roomId}`,    gid);
         setGuestToken(gt);
         setGuestId(gid);
+      } else {
+        setGuestJoinError(await guestNameError(res) ?? { key: "error.generic" });
       }
+    } catch {
+      setGuestJoinError({ key: "error.network" });
     } finally {
       setGuestJoining(false);
     }
@@ -457,6 +482,7 @@ export default function Game() {
         >
           {guestJoining ? t("common.joining") : t("game.playAsGuest")}
         </button>
+        {guestJoinError && <p style={S.errorMsg}>{msg(guestJoinError)}</p>}
         <p style={S.orDivider}>{t("game.orSignIn")}</p>
         <div style={S.loginRow}>
           <a href={`${API}/auth/google`} style={S.btnLogin}>Google</a>
@@ -528,7 +554,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRoom} pushToast={pushToast} requestEpoch={requestEpoch} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} />
               )}
             />
             {room.gameState && (

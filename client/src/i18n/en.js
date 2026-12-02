@@ -137,6 +137,7 @@ export default {
     // Zod validation messages
     "Name too short": "The name is too short",
     "Name too long": "The name is too long",
+    "Name reserved": "That name is taken by the computer player. Pick another one.",
     "Query is required": "Enter a search term",
     "Query must be a single string": "Enter a single search term",
     "Query must be at least 2 characters": "Enter at least 2 characters",
@@ -150,7 +151,10 @@ export default {
   home: {
     activeGamesLabel: "Games in progress",
     activeInRoom: "You are active in room {roomId}",
-    activeVs: "Against {name} · score {mine}–{their}",
+    activeVs: "Against {name} · {length} · score {mine}–{their}",
+    activeVsAi: "Against the computer · {length} · score {mine}–{their}",
+    activeLengthOne: "1 game",
+    activeLengthGames: "{n} games",
     rejoin: "Rejoin",
     subtitle: "Swedish Tables",
     learn: "Learn to play",
@@ -163,6 +167,7 @@ export default {
     playAsGuest: "Play as guest",
     guestNameLabel: "Your name",
     guestNamePlaceholder: "Your name",
+    guestNameNeeded: "Enter your name to create a game or play the AI.",
     guestHint: "Guest games don’t count in the statistics. Sign in to get an ELO rating and appear on the leaderboard.",
     findMatch: "Find a match",
     findMatchButton: "Find Match",

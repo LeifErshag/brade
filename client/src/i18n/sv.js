@@ -137,6 +137,7 @@ export default {
     // Zod-valideringsmeddelanden
     "Name too short": "Namnet är för kort",
     "Name too long": "Namnet är för långt",
+    "Name reserved": "Det namnet används av datorspelaren. Välj ett annat.",
     "Query is required": "Ange ett sökord",
     "Query must be a single string": "Ange ett enda sökord",
     "Query must be at least 2 characters": "Ange minst 2 tecken",
@@ -150,7 +151,10 @@ export default {
   home: {
     activeGamesLabel: "Pågående spel",
     activeInRoom: "Du är aktiv i rum {roomId}",
-    activeVs: "Mot {name} · ställning {mine}–{their}",
+    activeVs: "Mot {name} · {length} · ställning {mine}–{their}",
+    activeVsAi: "Mot datorn · {length} · ställning {mine}–{their}",
+    activeLengthOne: "1 parti",
+    activeLengthGames: "{n} partier",
     rejoin: "Återanslut",
     subtitle: "Svenskt brädspel",
     learn: "Lär dig spela",
@@ -163,6 +167,7 @@ export default {
     playAsGuest: "Spela som gäst",
     guestNameLabel: "Ditt namn",
     guestNamePlaceholder: "Ditt namn",
+    guestNameNeeded: "Skriv ditt namn för att skapa ett parti eller spela mot datorn.",
     guestHint: "Gästpartier räknas inte i statistiken. Logga in för att få ett ELO-tal och synas på topplistan.",
     findMatch: "Hitta en motspelare",
     findMatchButton: "Hitta match",

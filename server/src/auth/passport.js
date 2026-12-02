@@ -12,7 +12,9 @@ function makeOAuthHandler(provider) {
     try {
       const { oauthId, name, avatar } = profileFields(provider, profile);
 
-      // Upsert user — create on first login, update avatar/name on subsequent logins
+      // Upsert user: create on first login; on later logins refresh only the
+      // avatar. display_name is deliberately left alone so a name the user
+      // chose on their profile (PATCH /api/users/me) survives signing in again.
       const { rows } = await query(
         `INSERT INTO users (oauth_provider, oauth_id, display_name, avatar_url)
          VALUES ($1, $2, $3, $4)

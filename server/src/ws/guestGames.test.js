@@ -155,6 +155,13 @@ describe("START_GAME", () => {
     expect(updates[0].params).toEqual(["GUEST002", USER]);
   });
 
+  test("user host with a guest joiner writes no player ids", async () => {
+    // white_id was set when the user created the room; the guest has no
+    // users row, so black_id stays NULL.
+    const updates = await start({ id: USER, info: user("U") }, { id: GUEST_B, info: guest("B") });
+    expect(updates).toHaveLength(0);
+  });
+
   test("guest vs guest writes no player ids", async () => {
     const updates = await start({ id: GUEST_A, info: guest("A") }, { id: GUEST_B, info: guest("B") });
     expect(updates).toHaveLength(0);
