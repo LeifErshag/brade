@@ -137,6 +137,7 @@ export default {
     // Zod-valideringsmeddelanden
     "Name too short": "Namnet är för kort",
     "Name too long": "Namnet är för långt",
+    "Name reserved": "Det namnet används av datorspelaren. Välj ett annat.",
     "Query is required": "Ange ett sökord",
     "Query must be a single string": "Ange ett enda sökord",
     "Query must be at least 2 characters": "Ange minst 2 tecken",

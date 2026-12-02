@@ -168,7 +168,7 @@ describe("against the AI", () => {
     const { rematchRoomId } = await getRoom(OLD);
     const next = await getRoom(rematchRoomId);
     expect(next).toMatchObject({ hasGuest: true, guestColor: "white", players: { white: GUEST } });
-    expect(inserts()[0][0]).toMatch(/VALUES \(\$1, NULL, \$2, \$3, NULL, 1200\)/);
+    expect(inserts()[0][0]).toMatch(/INSERT INTO games \(room_id, white_id, black_id, match_length\)\s+VALUES \(\$1, NULL, \$2, \$3\)/);
   });
 
   test("the tutorial starts a new tutorial, with no games row", async () => {

@@ -4,7 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { OFFICIAL_RULES_URL } from "../components/RulesContent.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
-import { GUEST_NAME_MAX, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -181,7 +181,7 @@ export default function Home() {
           sessionStorage.setItem(`guest_id_${data.roomId}`,    data.guestId);
           navigate(`/game/${data.roomId}`);
         } else {
-          setCreateError({ key: "error.couldNotStart" });
+          setCreateError(await guestNameError(res) ?? { key: "error.couldNotStart" });
         }
       } else {
         const res = await authFetch("/api/games", {
@@ -259,7 +259,7 @@ export default function Home() {
       } else if (res.status === 401) {
         setCreateError({ key: "error.sessionExpired" });
       } else {
-        setCreateError({ key: "error.couldNotStart" });
+        setCreateError((isGuest && await guestNameError(res)) || { key: "error.couldNotStart" });
       }
     } catch {
       setCreateError({ key: "error.network" });

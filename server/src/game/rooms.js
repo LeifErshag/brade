@@ -47,12 +47,13 @@ export async function createAiRoom({ playerId, playerInfo, matchLength, guest = 
     createdAt:   Date.now(),
   };
 
-  // Persist the game record with both players and starting ELOs. A guest has
-  // no users row, so white_id and its ELO stay NULL.
+  // Persist the game record. A guest has no users row, so white_id stays
+  // NULL, and the game is unrated, so no ELO columns are written (like other
+  // guest games). A signed-in player's game records both starting ELOs.
   if (guest) {
     await query(
-      `INSERT INTO games (room_id, white_id, black_id, match_length, white_elo_before, black_elo_before)
-       VALUES ($1, NULL, $2, $3, NULL, 1200)`,
+      `INSERT INTO games (room_id, white_id, black_id, match_length)
+       VALUES ($1, NULL, $2, $3)`,
       [roomId, AI_USER_ID, matchLength]
     );
   } else {
