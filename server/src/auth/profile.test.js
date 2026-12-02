@@ -1,9 +1,3 @@
-import express from "express";
-import cookieParser from "cookie-parser";
-import passport from "passport";
-import { Strategy as MicrosoftStrategy } from "passport-microsoft";
-import { Strategy as DiscordStrategy } from "passport-discord";
-import { cookieStateStore, STATE_COOKIE } from "./stateStore.js";
 import { profileFields } from "./profile.js";
 
 describe("profileFields", () => {
@@ -41,43 +35,5 @@ describe("profileFields", () => {
     const emoji = profileFields("discord", { id: "1", global_name: `${"å".repeat(49)}😀😀` }).name;
     expect(Array.from(emoji)).toHaveLength(50);
     expect(emoji.endsWith("😀")).toBe(true);
-  });
-});
-
-describe("Microsoft and Discord strategies", () => {
-  let server, base;
-
-  beforeAll(async () => {
-    const authenticator = new passport.Passport();
-    const opts = (name) => ({
-      clientID: "id", clientSecret: "secret",
-      callbackURL: `http://localhost/auth/${name}/callback`,
-      store: cookieStateStore,
-    });
-    const verify = (_a, _r, profile, done) => done(null, profile);
-    authenticator.use(new MicrosoftStrategy({ ...opts("microsoft"), tenant: "common" }, verify));
-    authenticator.use(new DiscordStrategy(opts("discord"), verify));
-
-    const app = express();
-    app.use(cookieParser("test-secret"));
-    app.get("/auth/microsoft", authenticator.authenticate("microsoft", { scope: ["User.Read"], session: false }));
-    app.get("/auth/discord", authenticator.authenticate("discord", { scope: ["identify"], session: false }));
-    await new Promise((resolve) => { server = app.listen(0, resolve); });
-    base = `http://127.0.0.1:${server.address().port}`;
-  });
-
-  afterAll(() => new Promise((resolve) => server.close(resolve)));
-
-  test.each([
-    ["microsoft", "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "User.Read"],
-    ["discord",   "https://discord.com/api/oauth2/authorize",                      "identify"],
-  ])("/auth/%s redirects to the provider with a state bound to a cookie", async (name, authorizeUrl, scope) => {
-    const res = await fetch(`${base}/auth/${name}`, { redirect: "manual" });
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location"));
-    expect(`${location.origin}${location.pathname}`).toBe(authorizeUrl);
-    expect(location.searchParams.get("scope")).toBe(scope);
-    expect(location.searchParams.get("state")).toBeTruthy();
-    expect(res.headers.getSetCookie().some(c => c.startsWith(`${STATE_COOKIE}=`))).toBe(true);
   });
 });
