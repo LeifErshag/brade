@@ -324,7 +324,7 @@ export default function Home() {
                       {t(g.isAi ? "home.activeVsAi" : "home.activeVs", {
                         name:   g.opponentName || "?",
                         length: g.matchLength > 1
-                          ? t("home.activeLengthBestOf", { n: g.matchLength })
+                          ? t("home.activeLengthGames", { n: g.matchLength })
                           : t("home.activeLengthOne"),
                         mine:   g.score?.[g.color] ?? 0,
                         their:  g.score?.[g.color === "white" ? "black" : "white"] ?? 0,

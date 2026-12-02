@@ -152,7 +152,7 @@ export default {
     activeVs: "Mot {name} · {length} · ställning {mine}–{their}",
     activeVsAi: "Mot datorn · {length} · ställning {mine}–{their}",
     activeLengthOne: "1 parti",
-    activeLengthBestOf: "bäst av {n}",
+    activeLengthGames: "{n} partier",
     rejoin: "Återanslut",
     subtitle: "Svenskt brädspel",
     learn: "Lär dig spela",

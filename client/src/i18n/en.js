@@ -152,7 +152,7 @@ export default {
     activeVs: "Against {name} · {length} · score {mine}–{their}",
     activeVsAi: "Against the computer · {length} · score {mine}–{their}",
     activeLengthOne: "1 game",
-    activeLengthBestOf: "best of {n}",
+    activeLengthGames: "{n} games",
     rejoin: "Rejoin",
     subtitle: "Swedish Tables",
     learn: "Learn to play",
