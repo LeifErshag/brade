@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nContext.jsx";
 
 // ── SVG Layout Constants ─────────────────────────────────────────────────────
@@ -185,6 +185,16 @@ const S = {
   junker: { color: "#e8b86d", fontSize: 13, lineHeight: 1, fontWeight: "bold", letterSpacing: 1 },
 };
 
+// Elements that act on Space themselves when focused (native controls and
+// ARIA widgets), so Space with one of them focused outside the board doesn't
+// roll the dice.
+const SPACE_OWNERS = [
+  "input", "textarea", "select", "button", "a", "summary",
+  "[role=button]", "[role=checkbox]", "[role=switch]", "[role=radio]",
+  "[role=tab]", "[role=option]", "[role=combobox]", "[role=textbox]",
+  "[role=menuitem]", "[role=menuitemcheckbox]", "[role=menuitemradio]",
+].join(", ");
+
 // ── Main Board Component ─────────────────────────────────────────────────────
 export default function Board({
   gameState: gs,
@@ -227,34 +237,44 @@ export default function Board({
   const canMove = isMyTurn && gs.phase === "moving";
   const noMoves = canMove && gs.legalMoves.length === 0;
 
-  // Space rolls the dice. A focused control outside the board (a text field,
-  // Rules, the tutorial coach's buttons) keeps Space for itself, and so does
-  // an open modal: the problem report <dialog>, or the rules drawer, which
-  // stays mounted with aria-hidden while closed. preventDefault stops the
-  // page scrolling and stops Space also clicking a focused Resign button.
-  // rollSentFor allows one roll per game state, so two quick presses don't
-  // send ROLL twice.
+  // Space rolls the dice, and so does the Roll button; both go through
+  // tryRoll. A focused control outside the board (a text field, Rules, the
+  // tutorial coach's buttons) keeps Space for itself, and so does an open
+  // modal: the problem report <dialog>, or the rules drawer, which stays
+  // mounted with aria-hidden while closed. preventDefault stops the page
+  // scrolling and stops Space also clicking a focused Resign button.
+  // rollSentFor allows one roll per game state, so a double click, two quick
+  // presses, or a click plus a press before the next ROOM_STATE don't send
+  // ROLL twice.
   const wrapRef = useRef(null);
-  const rollRef = useRef(null);
   const rollSentFor = useRef(null);
-  rollRef.current = !readOnly && canRoll && rollSentFor.current !== gs
-    ? () => { rollSentFor.current = gs; onRoll(); }
-    : null;
+  // The latest props tryRoll needs, written after commit rather than during
+  // render so a discarded render can't leave them stale. A layout effect runs
+  // before the browser can dispatch another event to the new UI.
+  const rollState = useRef({ allowed: false, gs: null, onRoll: null });
+  useLayoutEffect(() => {
+    rollState.current = { allowed: !readOnly && canRoll, gs, onRoll };
+  });
+  // Stable identity, so the keydown listener below is attached only once.
+  const tryRoll = useRef(() => {
+    const { allowed, gs: state, onRoll: roll } = rollState.current;
+    if (!allowed || rollSentFor.current === state) return false;
+    rollSentFor.current = state;
+    roll();
+    return true;
+  }).current;
   useEffect(() => {
     const onKey = (e) => {
       if (e.code !== "Space" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const el = e.target;
       if (el instanceof HTMLElement && el !== document.body && !wrapRef.current?.contains(el)
-        && (el.isContentEditable || el.closest("input, textarea, select, button, a, [role=button]"))) return;
+        && (el.isContentEditable || el.closest(SPACE_OWNERS))) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]:not([aria-hidden="true"])')) return;
-      if (!rollRef.current) return;
-      e.preventDefault();
-      rollRef.current();
-      rollRef.current = null;
+      if (tryRoll()) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [tryRoll]);
 
   const legalFroms = canMove ? new Set(gs.legalMoves.map(m => m.from)) : new Set();
   const legalDests = selected !== null
@@ -515,7 +535,7 @@ export default function Board({
       <div style={S.controls}>
         {diceAll && <div style={S.diceGroup}>{diceAll}</div>}
         {!readOnly && canRoll && (
-          <button style={S.btnRoll} onClick={onRoll} aria-keyshortcuts="Space">{t("board.roll")}</button>
+          <button style={S.btnRoll} onClick={tryRoll} aria-keyshortcuts="Space">{t("board.roll")}</button>
         )}
         {!readOnly && noMoves && (
           <button style={S.btnPass} onClick={onPass}>{t("board.pass")}</button>
