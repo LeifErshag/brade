@@ -178,8 +178,10 @@ router.post("/tutorial", validate(CreateTutorialSchema), asyncHandler(async (req
 // game. Candidates come from unfinished games rows; Redis is the authority on
 // whether the room is still live (rows of expired/abandoned rooms keep
 // ended_at NULL forever, as do never-started invite rooms; the lookback window
-// keeps those from crowding a live game out of the limit). Registered before
-// /:roomId so it isn't parsed as a room id.
+// keeps those from crowding a live game out of the limit). games.started_at is
+// when the row was inserted, i.e. room creation for invite rooms rather than
+// the first roll; with a 7-day window and a 24h room TTL that difference
+// doesn't matter. Registered before /:roomId so it isn't parsed as a room id.
 router.get("/active", requireUser, asyncHandler(async (req, res) => {
   const { rows } = await query(
     `SELECT room_id FROM games
@@ -215,7 +217,14 @@ router.get("/active", requireUser, asyncHandler(async (req, res) => {
 }));
 
 // ── GET /api/games/:roomId — get room info ────────────────────────────────────
-router.get("/:roomId", requireAuth, asyncHandler(async (req, res) => {
+// Without an Authorization header the caller is a signed-out player about to
+// join as a guest: they only learn whether the room exists (and its status),
+// so a mistyped code fails before they pick a name. A header that is present
+// must be valid, as before.
+const authIfPresent = (req, res, next) =>
+  (req.headers.authorization ? requireAuth(req, res, next) : next());
+
+router.get("/:roomId", authIfPresent, asyncHandler(async (req, res) => {
   const { roomId } = req.params;
   if (!/^[A-Z0-9]{8}$/.test(roomId)) {
     return res.status(400).json({ error: "Invalid room ID" });
@@ -224,6 +233,7 @@ router.get("/:roomId", requireAuth, asyncHandler(async (req, res) => {
   const raw = await redis.get(keys.room(roomId));
   if (!raw) return res.status(404).json({ error: "Room not found or expired" });
   const room = JSON.parse(raw);
+  if (!req.userId) return res.json({ roomId, status: room.status });
   const isParticipant = [room.players.white, room.players.black].includes(req.userId);
   if (!isParticipant && room.status !== "waiting") {
     return res.status(403).json({ error: "Forbidden" });

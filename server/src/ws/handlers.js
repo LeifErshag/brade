@@ -10,6 +10,7 @@ import { compareMatch } from "../game/scoring.js";
 import { withRoomLock } from "./roomLock.js";
 import { createAiRoom, createTutorialRoom, newRoomId } from "../game/rooms.js";
 import { signGuestToken } from "../auth/tokens.js";
+import { dropExpiredRematch } from "./rematchRoom.js";
 import { log } from "../log.js";
 
 // ── Disconnect forfeit timers ─────────────────────────────────────────────────
@@ -300,7 +301,9 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       if (room.status !== "finished" || !color || room.tournamentId) {
         ws && send(ws, { type: "ERROR", message: "Rematch not available" }); break;
       }
-      if (room.rematchRoomId) {
+      // The new room has its own TTL and can expire before this one (every
+      // connect here resets this room's); a request then starts afresh.
+      if (room.rematchRoomId && !(await dropExpiredRematch(redis, roomId, room))) {
         ws && send(ws, rematchReady(room, color, room.rematchRoomId));
         break;
       }
@@ -806,14 +809,6 @@ function endMatchState(room) {
   room.gameState.legalMoves = [];
 }
 
-/**
- * handleGameOver — called whenever a game ends (win or resign).
- *
- * Change 2: match ends after `room.matchLength` games (fixed count).
- * Cumulative points decide the match winner; tie-break via §14 winRank.
- *
- * @param {boolean} [forceMatchOver=false]  true for RESIGN (ends match immediately)
- */
 // Whether the player in `color` is a guest (no users row). Guest seats are
 // marked with `playerInfo.isGuest`. Rooms created before that flag had exactly
 // one guest, recorded by `guestColor` (default black).
@@ -824,6 +819,14 @@ function isGuestSeat(room, color) {
   return room.hasGuest === true && (room.guestColor ?? "black") === color;
 }
 
+/**
+ * handleGameOver — called whenever a game ends (win or resign).
+ *
+ * Change 2: match ends after `room.matchLength` games (fixed count).
+ * Cumulative points decide the match winner; tie-break via §14 winRank.
+ *
+ * @param {boolean} [forceMatchOver=false]  true for RESIGN (ends match immediately)
+ */
 async function handleGameOver(redis, roomId, room, result, forceMatchOver = false) {
   clearExpectimaxCache(roomId);
   const { winner, winType, points, monk } = result;

@@ -3,10 +3,12 @@ import { verifyAccessToken } from "../auth/tokens.js";
 import {
   handleMessage, scheduleDisconnectForfeit, cancelDisconnectForfeit, triggerAiTurn, DISCONNECT_FORFEIT_MS,
 } from "./handlers.js";
+import { dropExpiredRematch } from "./rematchRoom.js";
 import { getRedis, keys, TTL } from "../db/redis.js";
 import { query } from "../db/postgres.js";
 import { withRoomLock } from "./roomLock.js";
 import { log } from "../log.js";
+import { startHeartbeat } from "./heartbeat.js";
 
 // rooms: Map<roomId, Set<{ws, userId}>>
 export const rooms = new Map();
@@ -41,7 +43,21 @@ export function initWebSocketServer(httpServer) {
     });
   });
 
+  // Terminates half-open sockets so their close handler runs (issue #249).
+  startHeartbeat(wss, { onTimeout: logHeartbeatTimeout });
+
   log.info("WebSocket server initialised");
+  return wss;
+}
+
+// Logs which player's socket missed its pong, when it has registered in a room.
+function logHeartbeatTimeout(ws) {
+  for (const [roomId, clients] of rooms) {
+    for (const c of clients) {
+      if (c.ws === ws) { log.info("WS heartbeat timeout", { roomId, userId: c.userId }); return; }
+    }
+  }
+  log.info("WS heartbeat timeout");
 }
 
 export async function handleConnection(ws, req) {
@@ -126,6 +142,9 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
   let room = JSON.parse(rawRoom);
   // Reset TTL on every connect so active rooms never expire mid-session
   await redis.expire(keys.room(roomId), TTL.room);
+  // A finished room can outlive its rematch room (see dropExpiredRematch):
+  // forget a rematch room that has expired before the state is broadcast.
+  await dropExpiredRematch(redis, roomId, room);
 
   // Auto-assign black seat if empty and this is not the white player.
   // Tournament rooms always have both seats pre-assigned — skip for them.
