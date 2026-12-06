@@ -161,6 +161,11 @@ export default function Game() {
   // request that got an error, or may have been lost with the socket, stops
   // waiting.
   const [requestEpoch, setRequestEpoch]     = useState(0);
+  // Set once the page is on its way to the rematch room. The navigation runs
+  // as a transition, so the old room's next ROOM_STATE (which names the new
+  // room) can render first: until the new page takes over, "Play again" keeps
+  // saying it is starting, as the start page's buttons do.
+  const [leaving, setLeaving]               = useState(false);
   const handleIllegalAttempt = useCallback(({ from, to }) => {
     setIllegalAttempt({ from, to, n: Date.now() });
   }, []);
@@ -198,6 +203,7 @@ export default function Game() {
       }
       sessionStorage.setItem(`guest_id_${newRoomId}`, guestId);
     }
+    setLeaving(true);
     // Replace, not push: Back from the new game goes to where the player
     // came from, not to the old result page (which would send them on again).
     navigate(`/game/${newRoomId}`, { replace: true });
@@ -554,7 +560,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} leaving={leaving} />
               )}
             />
             {room.gameState && (
@@ -787,7 +793,7 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
 // "Play again" under the match result. Against the computer one click starts
 // the new match. Between two players both must click: the first sees that
 // they are waiting (and can take it back), the other sees the offer.
-function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
+function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch, leaving }) {
   const { t } = useI18n();
   const opponent = myColor === "white" ? "black" : "white";
   // What the request was sent against: a server error or reconnect since then
@@ -813,6 +819,17 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch }) {
     if (type === "REMATCH") {
       setSent({ key: requestKey, creating: !!(room.isAi || room.rematch?.[opponent]) });
     }
+  }
+
+  // On the way to the new room: a disabled button until that page is up.
+  if (leaving) {
+    return (
+      <div style={S.rematch}>
+        <button type="button" style={S.btnStartDis} disabled>
+          {t("result.rematchCreating")}
+        </button>
+      </div>
+    );
   }
 
   if (room.rematchRoomId) {
