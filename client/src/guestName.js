@@ -3,15 +3,51 @@
 // access is guarded and a failure just means an empty field.
 const KEY = "guest_name";
 
-// Keep in sync with GuestNameSchema in server/src/routes/guestName.js (which
-// also strips invisible characters and refuses the AI's name).
+// Keep in sync with server/src/routes/guestName.js: GUEST_NAME_MAX and
+// normalizeGuestName below are copies of the server's, so the client measures
+// a name the way the server does. The server also refuses the AI's name.
 export const GUEST_NAME_MAX = 30;
+
+const BLANK_LETTERS = "ᅟᅠㅤﾠ";
+const INVISIBLE = new RegExp(
+  `(?<=[\\p{L}\\p{M}](?<![${BLANK_LETTERS}]))([\\u200C\\u200D])(?=(?![${BLANK_LETTERS}])\\p{L})` +
+  `|[\\p{Cc}\\p{Cf}${BLANK_LETTERS}⠀]`,
+  "gu",
+);
+const SPACES = /[\s\p{Zs}\p{Zl}\p{Zp}]+/gu;
+const EXTRA_MARKS = /(\p{M}{3})\p{M}+/gu;
+
+/**
+ * The name as the server will show it: NFKC-normalised, invisible characters
+ * removed (except joiners between letters), at most three combining marks per
+ * character, whitespace collapsed and trimmed. NFKC can lengthen a name
+ * (one "ﷺ" becomes 18 letters), so the length limit is checked on this form.
+ */
+export function normalizeGuestName(name) {
+  return name.normalize("NFKC")
+    .replace(INVISIBLE, (_m, joiner) => joiner ?? "")
+    .normalize("NFKC")
+    .replace(EXTRA_MARKS, "$1")
+    .replace(SPACES, " ")
+    .trim();
+}
+
+// True when the server would refuse the name as too long. The input field's
+// maxLength counts what is typed; this counts what will be shown.
+export function guestNameTooLong(name) {
+  return normalizeGuestName(name).length > GUEST_NAME_MAX;
+}
 
 export function loadGuestName() {
   try { return localStorage.getItem(KEY) ?? ""; } catch { return ""; }
 }
 
-export function saveGuestName(name) {
+// Remember the name the server accepted. Pass the server's `displayName` (the
+// cleaned name it will show); `fallback` is used with an older server that
+// doesn't send one.
+export function saveGuestName(serverName, fallback = "") {
+  const name = typeof serverName === "string" && serverName ? serverName : fallback;
+  if (!name) return;
   try { localStorage.setItem(KEY, name); } catch { /* not persisted */ }
 }
 

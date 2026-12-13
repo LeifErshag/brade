@@ -4,7 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { OFFICIAL_RULES_URL } from "../components/RulesContent.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
-import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -165,6 +165,10 @@ export default function Home() {
   }
 
   async function handleCreateAi() {
+    if (isGuest && guestNameTooLong(guestName)) {
+      setCreateError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+      return;
+    }
     setCreatingAi(true);
     setCreateError(null);
     try {
@@ -175,8 +179,8 @@ export default function Home() {
           body: JSON.stringify({ matchLength, displayName: trimmedGuestName }),
         });
         if (res.ok) {
-          saveGuestName(trimmedGuestName);
           const data = await res.json();
+          saveGuestName(data.displayName, trimmedGuestName);
           sessionStorage.setItem(`guest_token_${data.roomId}`, data.token);
           sessionStorage.setItem(`guest_id_${data.roomId}`,    data.guestId);
           navigate(`/game/${data.roomId}`);
@@ -233,6 +237,10 @@ export default function Home() {
   }
 
   async function handleCreate() {
+    if (isGuest && guestNameTooLong(guestName)) {
+      setCreateError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+      return;
+    }
     setCreating(true);
     setCreateError(null);
     try {
@@ -251,7 +259,7 @@ export default function Home() {
       if (res.ok) {
         const data = await res.json();
         if (data.token) {
-          saveGuestName(trimmedGuestName);
+          saveGuestName(data.displayName, trimmedGuestName);
           sessionStorage.setItem(`guest_token_${data.roomId}`, data.token);
           sessionStorage.setItem(`guest_id_${data.roomId}`,    data.guestId);
         }

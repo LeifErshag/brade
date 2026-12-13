@@ -17,7 +17,8 @@ const GuestSchema = z.object({
 router.post("/", validate(GuestSchema), (req, res) => {
   const guestId = uuid();
   const token   = signGuestToken(guestId, req.body.displayName);
-  return res.json({ token, guestId });
+  // displayName: the name as shown (cleaned), so the client can remember it.
+  return res.json({ token, guestId, displayName: req.body.displayName });
 });
 
 export default router;
