@@ -32,7 +32,6 @@ const { initWebSocketServer, handleConnection, rooms, userConnections, inFlightC
 const { cancelDisconnectForfeit, scheduleDisconnectForfeit } = await import("./handlers.js");
 const { query } = await import("../db/postgres.js");
 const { signAccessToken, signGuestToken } = await import("../auth/tokens.js");
-const { WebSocketServer } = await import("ws");
 
 const USER_ID = "11111111-1111-1111-1111-111111111111";
 
@@ -75,24 +74,23 @@ test("handleConnection rejects when Redis fails", async () => {
 test("the connection listener logs the error and closes the socket with 1011", async () => {
   redisGet.mockRejectedValue(new Error("redis down"));
 
-  // Capture the "connection" listener without opening a real port.
-  let onConnection;
-  const onSpy = jest.spyOn(WebSocketServer.prototype, "on").mockImplementation(function (event, fn) {
-    if (event === "connection") onConnection = fn;
-    return this;
-  });
-  const fakeHttpServer = new EventEmitter();
-  initWebSocketServer(fakeHttpServer);
-  onSpy.mockRestore();
+  // A fake HTTP server: no port is opened. The listener is called directly.
+  const wss = initWebSocketServer(new EventEmitter());
+  try {
+    const [onConnection] = wss.listeners("connection");
 
-  const ws = fakeWs();
-  const ret = onConnection(ws, fakeReq());
-  expect(ret).toBeUndefined(); // listener itself returns no promise to reject
+    const ws = fakeWs();
+    const ret = onConnection(ws, fakeReq());
+    expect(ret).toBeUndefined(); // listener itself returns no promise to reject
 
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(ws.close).toHaveBeenCalledWith(1011, "Server error");
-  expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("WS connection error"));
-  expect(errorSpy.mock.calls[0][0]).toContain("redis down");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ws.close).toHaveBeenCalledWith(1011, "Server error");
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("WS connection error"));
+    expect(errorSpy.mock.calls[0][0]).toContain("redis down");
+  } finally {
+    // Closing the server stops its heartbeat interval.
+    await new Promise((resolve) => wss.close(resolve));
+  }
 });
 
 test("a missing room still closes with 4003 and is not treated as an error", async () => {

@@ -7,7 +7,6 @@
 
 import { jest } from "@jest/globals";
 import { EventEmitter } from "events";
-import { WebSocketServer } from "ws";
 
 const store = new Map();
 const fakeRedis = {
@@ -113,10 +112,16 @@ afterEach(() => {
 });
 
 test("server start is logged", () => {
-  const onSpy = jest.spyOn(WebSocketServer.prototype, "on").mockImplementation(function () { return this; });
-  initWebSocketServer(new EventEmitter());
-  onSpy.mockRestore();
+  // A fake HTTP server: no port is opened.
+  const wss = initWebSocketServer(new EventEmitter());
   expect(info("WebSocket server initialised")).toHaveLength(1);
+
+  // Closing the server (its "close" event comes on the next tick) stops the
+  // heartbeat interval, so the test leaves no timer behind.
+  expect(jest.getTimerCount()).toBe(1);
+  wss.close();
+  jest.runAllTicks();
+  expect(jest.getTimerCount()).toBe(0);
 });
 
 test("connect, game start and disconnect are logged with the room and user", async () => {

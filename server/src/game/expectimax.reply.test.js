@@ -1,7 +1,8 @@
 // ── Grandmaster opponent-reply tests (#62) ───────────────────────────────────
 // The 2-ply search must take the opponent's best reply over EVERY legal
 // sequence, not a prefix in the engine's enumeration order.
-// The "is exported" and timing checks live in expectimax.test.js.
+// The "is exported" checks live in expectimax.test.js, the cost check in
+// expectimax.work.test.js.
 
 import { jest } from "@jest/globals";
 
