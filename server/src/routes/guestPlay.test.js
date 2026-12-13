@@ -38,7 +38,10 @@ const { default: usersRouter } = await import("./users.js");
 const { default: matchmakingRouter } = await import("./matchmaking.js");
 const { default: tournamentsRouter } = await import("./tournaments.js");
 const { signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
-const { normalizeGuestName, isReservedGuestName } = await import("./guestName.js");
+const { normalizeGuestName, isReservedGuestName, guestNameSkeleton, GUEST_NAME_MAX } =
+  await import("./guestName.js");
+// The client keeps a copy of the normaliser to check the length before sending.
+const clientGuestName = await import("../../../client/src/guestName.js");
 const { default: express } = await import("express");
 
 let server, base;
@@ -114,6 +117,177 @@ describe("normalizeGuestName / isReservedGuestName", () => {
     expect(isReservedGuestName("Computer 2")).toBe(false);
     expect(isReservedGuestName("Åsa")).toBe(false);
     expect(isReservedGuestName("\u2060Computer")).toBe(true);
+  });
+});
+
+// Issue #267: look-alikes of reserved names, joiners in real names, stacked
+// combining marks and names that NFKC makes longer.
+describe("reserved names are compared after normalising", () => {
+  test.each([
+    ["trailing punctuation", "Computer."],
+    ["punctuation inside", "C.o.m.p.u.t.e.r"],
+    ["spaced out", "C o m p u t e r"],
+    ["combining accent", "Co\u0301mputer"],
+    ["precomposed accent", "Cömpüter"],
+    ["Cyrillic С", "\u0421omputer"],
+    ["Cyrillic о and е", "C\u043Emput\u0435r"],
+    ["all-Cyrillic look-alike", "\u0421\u041E\u041C\u0420UT\u0415R"],
+    ["Greek Ο and Τ", "C\u039FMPU\u03A4ER"],
+    ["small capitals", "\u1D04\u1D0F\u1D0D\u1D18\u1D1C\u1D1B\u1D07\u0280"],
+    ["digit zero for o", "C0mputer"],
+    ["rn for m", "Cornputer"],
+    ["emoji added", "Computer \u{1F916}"],
+    ["Swedish, dotted", "D.a.t.o.r.n"],
+    ["Swedish, accented", "Dätor"],
+    ["ø for o", "Cømputer"],
+    ["Greek σ for o", "C\u03C3mputer"],
+    ["digit three for e", "Comput3r"],
+  ])("rejects %s (%j)", async (_label, displayName) => {
+    expect(isReservedGuestName(displayName)).toBe(true);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(400);
+    expect((await res.json()).issues[0].message).toBe("Name reserved");
+  });
+
+  test.each(["Computer 2", "Computerkalle", "Datorer", "Corneliu", "Сергей", "Åsa", "Dagny"])(
+    "allows %j", (name) => {
+      expect(isReservedGuestName(name)).toBe(false);
+    });
+
+  test("only the comparison is folded; the name is shown as typed", async () => {
+    // Folded for comparison only: Cyrillic look-alikes become Latin, marks go.
+    expect(guestNameSkeleton("Сергей Öberg")).toBe("cepre\u0438oberg");
+    const res = await post("/api/guest", { displayName: "Сергей Öberg" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.displayName).toBe("Сергей Öberg");
+    expect(verifyAccessToken(body.token).display_name).toBe("Сергей Öberg");
+  });
+});
+
+describe("zero-width joiners", () => {
+  test.each([
+    ["Persian ZWNJ", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"],
+    ["Persian name with ZWNJ", "\u0639\u0628\u062F\u0627\u0644\u0644\u0647\u200C\u0632\u0627\u062F\u0647"],
+    ["Devanagari ZWJ after virama", "\u0915\u094D\u200D\u0937"],
+    ["Devanagari ZWNJ after virama", "\u0915\u094D\u200C\u0937"],
+  ])("keeps a %s between letters", async (_label, displayName) => {
+    expect(normalizeGuestName(displayName)).toBe(displayName);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(displayName);
+  });
+
+  test.each([
+    ["at the start", "\u200CKalle", "Kalle"],
+    ["at the end", "Kalle\u200D", "Kalle"],
+    ["next to a space", "Kalle \u200C Anka", "Kalle Anka"],
+    ["between emoji", "\u{1F468}\u200D\u{1F469}", "\u{1F468}\u{1F469}"],
+    ["next to a digit", "Kalle\u200C2", "Kalle2"],
+    ["next to a Hangul filler", "a\u200C\u3164", "a"],
+  ])("drops one %s", (_label, input, shown) => {
+    expect(normalizeGuestName(input)).toBe(shown);
+  });
+
+  test("a joiner between letters does not hide a reserved name", () => {
+    expect(isReservedGuestName("Comp\u200Cuter")).toBe(true);
+  });
+});
+
+describe("combining marks", () => {
+  // Lengths of the runs of stacking (non-spacing or enclosing) marks.
+  const stacked = (s) => s.match(/[\p{Mn}\p{Me}]+/gu)?.map(m => m.length) ?? [];
+
+  test("caps stacked marks at four in a row", async () => {
+    const zalgo = [..."Kalle"].map(c => c + "\u0300\u0301\u0302\u0303\u0304\u0305\u0306\u0307".repeat(5)).join("");
+    const shown = normalizeGuestName(zalgo);
+    expect(Math.max(...stacked(shown))).toBe(4);
+    expect(shown.normalize("NFD").replace(/\p{M}/gu, "")).toBe("Kalle");
+
+    const res = await post("/api/guest", { displayName: zalgo });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(shown);
+  });
+
+  test("a huge run of marks is cut down rather than passed through", () => {
+    expect(normalizeGuestName("x" + "\u0301".repeat(10000)).length).toBeLessThanOrEqual(5);
+    expect(normalizeGuestName("x" + "\u20DD".repeat(100))).toBe("x" + "\u20DD".repeat(4)); // enclosing
+  });
+
+  test("spacing marks between stacking ones do not let a pile through", () => {
+    // Devanagari vowel sign AA (Mc) is drawn beside the letter, so it ends a
+    // run; the stacking marks around it are each capped at four.
+    const shown = normalizeGuestName("\u0915" + ("\u0301".repeat(10) + "\u093E").repeat(3));
+    expect(Math.max(...stacked(shown))).toBe(4);
+  });
+
+  // Burmese spells common names with several marks in a row, most of them
+  // spacing marks (\p{Mc}); counting every \p{M} used to cut them short.
+  test.each([
+    ["Kyaw", "ကျော်"],
+    ["Myo", "မျိုး"],
+    ["Myo (town)", "မြို့"],
+    ["Hmyaw", "မြှော်"],
+    ["Aung Kyaw Myo", "အောင်ကျော်မျိုး"],
+  ])("leaves the Burmese name %s alone", async (_label, name) => {
+    expect(Math.max(...(name.match(/\p{M}+/gu) ?? []).map(m => m.length))).toBeGreaterThanOrEqual(3);
+    expect(normalizeGuestName(name)).toBe(name);
+    const res = await post("/api/guest", { displayName: name });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(name);
+  });
+
+  test.each([
+    ["Vietnamese", "Nguyễn Thị Hương"],
+    ["Thai", "\u0E19\u0E49\u0E33\u0E1D\u0E19"],
+    ["Hindi", "\u0905\u0928\u093F\u0930\u0941\u0926\u094D\u0927"],
+    ["Hebrew with points", "\u05E9\u05C1\u05BC\u05B8\u05DC\u05D5\u05B9\u05DD"],
+    // Shin dot, dagesh, qamats and meteg: four stacked marks on one letter.
+    ["Hebrew with a meteg", "\u05E9\u05C1\u05BC\u05B8\u05BD\u05DC\u05D5\u05B9\u05DD"],
+  ])("leaves %s names alone", (_label, name) => {
+    expect(normalizeGuestName(name)).toBe(name.normalize("NFKC"));
+  });
+});
+
+describe("length is measured on the name as shown", () => {
+  test("a name that NFKC lengthens past the limit is refused as too long", async () => {
+    const displayName = "\uFDFA\uFDFA"; // two characters, 37 after NFKC
+    expect(displayName.length).toBeLessThanOrEqual(GUEST_NAME_MAX);
+    expect(normalizeGuestName(displayName).length).toBeGreaterThan(GUEST_NAME_MAX);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(400);
+    expect((await res.json()).issues[0].message).toBe("Name too long");
+  });
+
+  test("invisible characters and extra spaces do not count", async () => {
+    const displayName = "a".repeat(15) + "\u200B  " + "b".repeat(14);
+    expect(displayName.length).toBeGreaterThan(GUEST_NAME_MAX);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe("a".repeat(15) + " " + "b".repeat(14));
+  });
+
+  test("the client measures the same way as the server", () => {
+    expect(clientGuestName.GUEST_NAME_MAX).toBe(GUEST_NAME_MAX);
+    for (const name of ["\uFDFA", "\uFF2Balle", "Ka\u200Blle  Anka", "\u0645\u06CC\u200C\u062E",
+      "e" + "\u0301\u0302\u0303\u0304\u0305", "\u{1F468}\u200D\u{1F469}", " \u3164x\u2800 ", "ကျော်",
+      "x" + "\u0301".repeat(9) + "\u093E" + "\u20DD".repeat(6)]) {
+      expect(clientGuestName.normalizeGuestName(name)).toBe(normalizeGuestName(name));
+    }
+    expect(clientGuestName.guestNameTooLong("\uFDFA\uFDFA")).toBe(true);
+    expect(clientGuestName.guestNameTooLong("x".repeat(GUEST_NAME_MAX))).toBe(false);
+  });
+});
+
+describe("the cleaned name is returned for the client to remember", () => {
+  test.each([
+    ["/api/guest", {}, 200],
+    ["/api/games/guest", { matchLength: 3 }, 201],
+    ["/api/games/ai-guest", { matchLength: 1 }, 201],
+  ])("%s", async (path, body, status) => {
+    const res = await post(path, { ...body, displayName: "  \uFF2Balle\u200B  Anka " });
+    expect(res.status).toBe(status);
+    expect((await res.json()).displayName).toBe("Kalle Anka");
   });
 });
 
