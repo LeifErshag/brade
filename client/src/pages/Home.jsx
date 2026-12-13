@@ -4,6 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { OFFICIAL_RULES_URL } from "../components/RulesContent.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
+import { matchLengthLabel } from "../i18n/matchLength.js";
 import { GUEST_NAME_MAX, guestNameError, loadGuestName, saveGuestName } from "../guestName.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
@@ -298,7 +299,7 @@ export default function Home() {
   }
 
   const matchLengthOptions = [1, 3, 5, 7].map(n => (
-    <option key={n} value={n}>{n === 1 ? t("matchLength.one") : t("matchLength.bestOf", { n })}</option>
+    <option key={n} value={n}>{matchLengthLabel(n, t)}</option>
   ));
 
   if (loading) {

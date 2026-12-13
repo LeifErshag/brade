@@ -4,6 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { statusLabel } from "../i18n/tournamentStatus.js";
+import { matchLengthLabel } from "../i18n/matchLength.js";
 
 const S = {
   page: {
@@ -229,10 +230,10 @@ export default function TournamentDetail() {
         </div>
         <p style={S.meta}>
           {t("tournamentDetail.meta", {
-            type:  t(`tournament.type.${tm.tournament_type}`),
-            n:     tm.match_length,
-            count: players.length,
-            max:   tm.max_players,
+            type:   t(`tournament.type.${tm.tournament_type}`),
+            length: matchLengthLabel(tm.match_length, t),
+            count:  players.length,
+            max:    tm.max_players,
           })}
           {tm.creator_name && t("tournamentDetail.createdBy", { name: tm.creator_name })}
         </p>

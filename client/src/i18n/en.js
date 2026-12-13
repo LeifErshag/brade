@@ -67,7 +67,7 @@ export default {
   matchLength: {
     label: "Match length",
     one: "1 game",
-    bestOf: "Best of {n}",
+    games: "{n} games",
   },
 
   // One entry per win type in server/src/game/scoring.js (plus resign).
@@ -317,7 +317,7 @@ export default {
     createFailed: "Failed to create tournament",
     joinFailed: "Could not join",
     empty: "No tournaments yet. Create one to get started!",
-    meta: "{type} · {count}/{max} players · Best of {n} · by {creator}",
+    meta: "{type} · {count}/{max} players · {length} · by {creator}",
     round: "Round {n}",
   },
 
@@ -325,7 +325,7 @@ export default {
     back: "← Tournaments",
     notFound: "Tournament not found",
     roundOf: "Round {n}/{total}",
-    meta: "{type} · Best of {n} · {count}/{max} players",
+    meta: "{type} · {length} · {count}/{max} players",
     createdBy: " · Created by {name}",
     complete: "Tournament Complete",
     winner: "Winner: {name}",
