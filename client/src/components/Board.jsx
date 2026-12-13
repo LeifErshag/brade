@@ -223,6 +223,8 @@ export default function Board({
   //                      selected checker can't reach
   highlightLegal = false,
   onIllegalAttempt,
+  // Bumped by Game on every server error and (re)connect; see rollSentFor.
+  requestEpoch = 0,
 }) {
   const [selected, setSelected] = useState(null);
   const { t } = useI18n();
@@ -243,24 +245,34 @@ export default function Board({
   // modal: the problem report <dialog>, or the rules drawer, which stays
   // mounted with aria-hidden while closed. preventDefault stops the page
   // scrolling and stops Space also clicking a focused Resign button.
-  // rollSentFor allows one roll per game state, so a double click, two quick
+  // rollSentFor allows one roll per turn, so a double click, two quick
   // presses, or a click plus a press before the next ROOM_STATE don't send
-  // ROLL twice.
+  // ROLL twice. It is keyed on turn, phase and game number rather than the
+  // game-state object, so a ROOM_STATE that changes none of them (a spectator
+  // joining, say) doesn't let a second ROLL through. requestEpoch is in the
+  // key too, so a server error or a reconnect (a ROLL that may have been lost
+  // with the socket) lets the player roll again. The guard clears as soon as
+  // the key changes, so the same key coming round again (the next turn of the
+  // same colour) can roll. It also clears when onRoll reports that the send
+  // failed (returns false), so a click while disconnected can be retried and
+  // shows the "not connected" toast each time.
   const wrapRef = useRef(null);
   const rollSentFor = useRef(null);
+  const rollKey = `${gs.turn}|${gs.phase}|${gameNum ?? ""}|${requestEpoch}`;
   // The latest props tryRoll needs, written after commit rather than during
   // render so a discarded render can't leave them stale. A layout effect runs
   // before the browser can dispatch another event to the new UI.
-  const rollState = useRef({ allowed: false, gs: null, onRoll: null });
+  const rollState = useRef({ allowed: false, key: null, onRoll: null });
   useLayoutEffect(() => {
-    rollState.current = { allowed: !readOnly && canRoll, gs, onRoll };
+    if (rollSentFor.current !== rollKey) rollSentFor.current = null;
+    rollState.current = { allowed: !readOnly && canRoll, key: rollKey, onRoll };
   });
   // Stable identity, so the keydown listener below is attached only once.
   const tryRoll = useRef(() => {
-    const { allowed, gs: state, onRoll: roll } = rollState.current;
-    if (!allowed || rollSentFor.current === state) return false;
-    rollSentFor.current = state;
-    roll();
+    const { allowed, key, onRoll: roll } = rollState.current;
+    if (!allowed || rollSentFor.current === key) return false;
+    rollSentFor.current = key;
+    if (roll() === false) rollSentFor.current = null;
     return true;
   }).current;
   useEffect(() => {
