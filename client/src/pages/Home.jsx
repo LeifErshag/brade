@@ -6,6 +6,7 @@ import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { matchLengthLabel } from "../i18n/matchLength.js";
 import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
+import { roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -68,6 +69,23 @@ const S = {
   footerText: { color: "#a07840", fontSize: 12, margin: 0, lineHeight: 1.5 },
   footerLink: { color: "#e8b86d" },
 };
+
+// "Against Anna · 5 games · score 1–2" for the active-games banner. Without a
+// valid match length the count is left out rather than guessed.
+function activeGameLine(g, t) {
+  const hasLength = Number.isInteger(g.matchLength) && g.matchLength > 0;
+  const key = g.isAi
+    ? (hasLength ? "home.activeVsAi" : "home.activeVsAiNoLength")
+    : (hasLength ? "home.activeVs"   : "home.activeVsNoLength");
+  return t(key, {
+    name:   g.opponentName || "?",
+    length: !hasLength ? undefined
+      : g.matchLength > 1 ? t("home.activeLengthGames", { n: g.matchLength })
+      : t("home.activeLengthOne"),
+    mine:   g.score?.[g.color] ?? 0,
+    their:  g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
+  });
+}
 
 export default function Home() {
   const { user, loading, logout, authFetch } = useAuth();
@@ -291,14 +309,9 @@ export default function Home() {
       const res = isGuest
         ? await fetch(`${API}/api/games/${code}`)
         : await authFetch(`/api/games/${code}`);
-      if (res.ok) {
-        navigate(`/game/${code}`);
-      } else if (res.status === 404) {
-        setJoinError({ key: "home.roomNotFound" });
-      } else {
-        const body = await res.json().catch(() => ({}));
-        setJoinError(body.error ? { server: body.error } : { key: "home.roomNotFound" });
-      }
+      const error = await roomLookupError(res);
+      if (error) setJoinError(error);
+      else navigate(`/game/${code}`);
     } catch {
       setJoinError({ key: "error.network" });
     } finally {
@@ -334,14 +347,7 @@ export default function Home() {
                   <div>
                     <p style={S.activeText}>{t("home.activeInRoom", { roomId: g.roomId })}</p>
                     <p style={S.activeSub}>
-                      {t(g.isAi ? "home.activeVsAi" : "home.activeVs", {
-                        name:   g.opponentName || "?",
-                        length: g.matchLength > 1
-                          ? t("home.activeLengthGames", { n: g.matchLength })
-                          : t("home.activeLengthOne"),
-                        mine:   g.score?.[g.color] ?? 0,
-                        their:  g.score?.[g.color === "white" ? "black" : "white"] ?? 0,
-                      })}
+                      {activeGameLine(g, t)}
                     </p>
                   </div>
                   <button onClick={() => navigate(`/game/${g.roomId}`)} style={S.btnPrimary}>

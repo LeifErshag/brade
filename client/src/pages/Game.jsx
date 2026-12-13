@@ -11,6 +11,7 @@ import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
 import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
+import { roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -297,6 +298,32 @@ export default function Game() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // The invite screen (signed out, no guest token yet) looks the room up
+  // first, as the start page's "Join with code" does, so a bad or expired code
+  // is reported before the player picks a name rather than only once the
+  // socket connects. Only a missing room (404) or an invalid code (400) stops
+  // the page here. Anything else (rate limit, server error, no network) is
+  // best effort: the name form is shown, and the socket still reports a
+  // missing room later. Kept with its room id, so a stale result never shows
+  // for another room; until there is one, the page shows the placeholder.
+  const [roomCheck, setRoomCheck] = useState(null); // { roomId, error }
+  const onInviteScreen = !loading && !wsToken;
+  useEffect(() => {
+    if (!onInviteScreen) return;
+    let cancelled = false;
+    (async () => {
+      let error = null;
+      try {
+        const res = await fetch(`${API}/api/games/${encodeURIComponent(roomId)}`);
+        if (res.status === 404 || res.status === 400) error = await roomLookupError(res);
+      } catch { /* network: leave it to the socket */ }
+      if (!cancelled) setRoomCheck({ roomId, error });
+    })();
+    return () => { cancelled = true; };
+  }, [onInviteScreen, roomId]);
+  const roomChecked    = roomCheck?.roomId === roomId;
+  const roomCheckError = roomChecked ? roomCheck.error : null;
+
   async function handleJoinAsGuest() {
     const displayName = guestName.trim();
     if (!displayName) return;
@@ -502,6 +529,20 @@ export default function Game() {
   const langToggle = <LanguageToggle />;
 
   if (loading && !guestToken) return <FullPage><p style={S.muted}>…</p></FullPage>;
+
+  // Signed out: wait for the room lookup, so the name form doesn't flash up
+  // before a bad code's error replaces it.
+  if (!wsToken && !roomChecked) return <FullPage><p style={S.muted}>…</p></FullPage>;
+
+  // Not authenticated, and the room lookup found nothing to join.
+  if (!wsToken && roomCheckError) return (
+    <FullPage>
+      <div style={{ textAlign: "center" }}>
+        <p style={S.errorMsg}>{msg(roomCheckError)}</p>
+        <Link to="/" style={{ color: "#a07840", fontSize: 13 }}>{t("common.backHome")}</Link>
+      </div>
+    </FullPage>
+  );
 
   // Not authenticated and no guest token yet — offer choices
   if (!wsToken) return (

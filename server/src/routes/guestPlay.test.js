@@ -37,7 +37,7 @@ const { default: gamesRouter } = await import("./games.js");
 const { default: usersRouter } = await import("./users.js");
 const { default: matchmakingRouter } = await import("./matchmaking.js");
 const { default: tournamentsRouter } = await import("./tournaments.js");
-const { signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
+const { signAccessToken, signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
 const { normalizeGuestName, isReservedGuestName, guestNameSkeleton, GUEST_NAME_MAX } =
   await import("./guestName.js");
 // The client keeps a copy of the normaliser to check the length before sending.
@@ -411,5 +411,13 @@ describe("GET /api/games/:roomId", () => {
     const res = await fetch(`${base}/api/games/ROOM0001`, { headers: auth });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ roomId: "ROOM0001", status: "waiting", matchLength: 3, players: { white: HOST } });
+  });
+
+  test("signed in: a room in progress is 403 for a non-participant", async () => {
+    store.set("room:ROOM0001", JSON.stringify(room("playing")));
+    const auth = { Authorization: `Bearer ${signAccessToken("77777777-7777-7777-7777-777777777777")}` };
+    const res = await fetch(`${base}/api/games/ROOM0001`, { headers: auth });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("Forbidden");
   });
 });

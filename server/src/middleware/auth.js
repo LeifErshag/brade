@@ -42,3 +42,14 @@ export function optionalAuth(req, _res, next) {
   }
   return next();
 }
+
+// requireAuth only when an Authorization header is sent; a request without
+// one passes on anonymously (req.userId unset). Unlike optionalAuth, a header
+// that is present must hold a valid token: a bad or expired one is rejected
+// with 401, not treated as anonymous, so a signed-in client whose session ran
+// out is told so instead of silently getting the signed-out answer. For
+// endpoints that answer signed-out players differently, e.g. the room lookup
+// in routes/games.js.
+export function authIfPresent(req, res, next) {
+  return req.headers.authorization ? requireAuth(req, res, next) : next();
+}

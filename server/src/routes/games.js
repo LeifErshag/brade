@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { v4 as uuid } from "uuid";
 import { z } from "zod";
-import { requireAuth, requireUser } from "../middleware/auth.js";
+import { authIfPresent, requireAuth, requireUser } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { getRedis, keys, TTL } from "../db/redis.js";
 import { query } from "../db/postgres.js";
@@ -185,7 +185,7 @@ router.post("/tutorial", validate(CreateTutorialSchema), asyncHandler(async (req
 // doesn't matter. Registered before /:roomId so it isn't parsed as a room id.
 router.get("/active", requireUser, asyncHandler(async (req, res) => {
   const { rows } = await query(
-    `SELECT room_id FROM games
+    `SELECT room_id, match_length FROM games
       WHERE (white_id = $1 OR black_id = $1) AND ended_at IS NULL
         AND started_at > now() - interval '7 days'
       ORDER BY started_at DESC
@@ -207,7 +207,8 @@ router.get("/active", requireUser, asyncHandler(async (req, res) => {
     const oppColor = color === "white" ? "black" : "white";
     active.push({
       roomId:       rows[i].room_id,
-      matchLength:  room.matchLength,
+      // The games row has it too (NOT NULL), should the room ever lack it.
+      matchLength:  room.matchLength ?? rows[i].match_length,
       isAi:         room.isAi ?? false,
       score:        room.score ?? { white: 0, black: 0 },
       color,
@@ -221,9 +222,7 @@ router.get("/active", requireUser, asyncHandler(async (req, res) => {
 // Without an Authorization header the caller is a signed-out player about to
 // join as a guest: they only learn whether the room exists (and its status),
 // so a mistyped code fails before they pick a name. A header that is present
-// must be valid, as before.
-const authIfPresent = (req, res, next) =>
-  (req.headers.authorization ? requireAuth(req, res, next) : next());
+// must be valid (see authIfPresent).
 
 router.get("/:roomId", authIfPresent, asyncHandler(async (req, res) => {
   const { roomId } = req.params;
