@@ -1,3 +1,7 @@
+// Server tests import this module (server/src/routes/guestPlay.test.js) to
+// check that it measures names like the server, so it must stay plain JS with
+// no browser-only or Vite-only imports (e.g. import.meta.env) at module level.
+//
 // The name a signed-out player last chose, so they don't retype it for every
 // game. Storage can be unavailable (private mode, blocked site data), so every
 // access is guarded and a failure just means an empty field.
@@ -15,12 +19,13 @@ const INVISIBLE = new RegExp(
   "gu",
 );
 const SPACES = /[\s\p{Zs}\p{Zl}\p{Zp}]+/gu;
-const EXTRA_MARKS = /(\p{M}{3})\p{M}+/gu;
+// At most four non-spacing/enclosing marks in a row; spacing marks (\p{Mc}) don't count.
+const EXTRA_MARKS = /([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu;
 
 /**
  * The name as the server will show it: NFKC-normalised, invisible characters
- * removed (except joiners between letters), at most three combining marks per
- * character, whitespace collapsed and trimmed. NFKC can lengthen a name
+ * removed (except joiners between letters), at most four stacked combining
+ * marks in a row, whitespace collapsed and trimmed. NFKC can lengthen a name
  * (one "ﷺ" becomes 18 letters), so the length limit is checked on this form.
  */
 export function normalizeGuestName(name) {

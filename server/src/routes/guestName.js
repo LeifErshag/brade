@@ -23,16 +23,19 @@ const INVISIBLE = new RegExp(
 );
 // Any run of whitespace (incl. non-breaking, ideographic and line separators).
 const SPACES = /[\s\p{Zs}\p{Zl}\p{Zp}]+/gu;
-// More combining marks on one character than any real script stacks (Thai,
-// Vietnamese, Hebrew and Indic names need at most three after NFKC
-// composition). Extra marks are dropped, so "Zalgo" text stays in its line.
-const MAX_MARKS = 3;
-const EXTRA_MARKS = new RegExp(`(\\p{M}{${MAX_MARKS}})\\p{M}+`, "gu");
+// More stacked combining marks in a row than any real name uses. Only
+// non-spacing and enclosing marks (\p{Mn}, \p{Me}) count: they are drawn on
+// top of or below the letter, so piling them up ("Zalgo" text) spills out of
+// the line. Spacing marks (\p{Mc}, e.g. Burmese and Indic vowel signs) take
+// their own width, so they are left alone and end a run. Pointed Hebrew with
+// a meteg needs four (shin dot, dagesh, vowel, meteg); extra marks are dropped.
+const MAX_MARKS = 4;
+const EXTRA_MARKS = new RegExp(`([\\p{Mn}\\p{Me}]{${MAX_MARKS}})[\\p{Mn}\\p{Me}]+`, "gu");
 
 /**
  * The name as it will be shown: NFKC-normalised (so full-width or styled
  * letters become plain ones), invisible characters removed, at most
- * MAX_MARKS combining marks per character, whitespace runs collapsed to one
+ * MAX_MARKS stacked combining marks in a row, whitespace runs collapsed to one
  * space and trimmed.
  */
 export function normalizeGuestName(name) {
@@ -67,9 +70,9 @@ const CONFUSABLES = {
   "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ɢ": "g", "ʜ": "h", "ɪ": "i",
   "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ʀ": "r",
   "ꜱ": "s", "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
-  "ı": "i", "ɑ": "a", "ɩ": "i",
+  "ı": "i", "ɑ": "a", "ɩ": "i", "ø": "o", "Ø": "O", "σ": "o",
   // Digits and symbols used as letters
-  "0": "o", "1": "l", "|": "l", "$": "s", "@": "a",
+  "0": "o", "1": "l", "3": "e", "|": "l", "$": "s", "@": "a",
 };
 const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join("").replace(/[\]\\^$|-]/g, "\\$&")}]`, "gu");
 

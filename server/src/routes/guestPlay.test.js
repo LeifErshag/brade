@@ -139,6 +139,9 @@ describe("reserved names are compared after normalising", () => {
     ["emoji added", "Computer \u{1F916}"],
     ["Swedish, dotted", "D.a.t.o.r.n"],
     ["Swedish, accented", "Dätor"],
+    ["ø for o", "Cømputer"],
+    ["Greek σ for o", "C\u03C3mputer"],
+    ["digit three for e", "Comput3r"],
   ])("rejects %s (%j)", async (_label, displayName) => {
     expect(isReservedGuestName(displayName)).toBe(true);
     const res = await post("/api/guest", { displayName });
@@ -192,12 +195,13 @@ describe("zero-width joiners", () => {
 });
 
 describe("combining marks", () => {
-  const marks = (s) => s.match(/\p{M}+/gu)?.map(m => m.length) ?? [];
+  // Lengths of the runs of stacking (non-spacing or enclosing) marks.
+  const stacked = (s) => s.match(/[\p{Mn}\p{Me}]+/gu)?.map(m => m.length) ?? [];
 
-  test("caps stacked marks at three per character", async () => {
+  test("caps stacked marks at four in a row", async () => {
     const zalgo = [..."Kalle"].map(c => c + "\u0300\u0301\u0302\u0303\u0304\u0305\u0306\u0307".repeat(5)).join("");
     const shown = normalizeGuestName(zalgo);
-    expect(Math.max(...marks(shown))).toBeLessThanOrEqual(3);
+    expect(Math.max(...stacked(shown))).toBe(4);
     expect(shown.normalize("NFD").replace(/\p{M}/gu, "")).toBe("Kalle");
 
     const res = await post("/api/guest", { displayName: zalgo });
@@ -206,7 +210,31 @@ describe("combining marks", () => {
   });
 
   test("a huge run of marks is cut down rather than passed through", () => {
-    expect(normalizeGuestName("x" + "\u0301".repeat(10000)).length).toBeLessThanOrEqual(4);
+    expect(normalizeGuestName("x" + "\u0301".repeat(10000)).length).toBeLessThanOrEqual(5);
+    expect(normalizeGuestName("x" + "\u20DD".repeat(100))).toBe("x" + "\u20DD".repeat(4)); // enclosing
+  });
+
+  test("spacing marks between stacking ones do not let a pile through", () => {
+    // Devanagari vowel sign AA (Mc) is drawn beside the letter, so it ends a
+    // run; the stacking marks around it are each capped at four.
+    const shown = normalizeGuestName("\u0915" + ("\u0301".repeat(10) + "\u093E").repeat(3));
+    expect(Math.max(...stacked(shown))).toBe(4);
+  });
+
+  // Burmese spells common names with several marks in a row, most of them
+  // spacing marks (\p{Mc}); counting every \p{M} used to cut them short.
+  test.each([
+    ["Kyaw", "ကျော်"],
+    ["Myo", "မျိုး"],
+    ["Myo (town)", "မြို့"],
+    ["Hmyaw", "မြှော်"],
+    ["Aung Kyaw Myo", "အောင်ကျော်မျိုး"],
+  ])("leaves the Burmese name %s alone", async (_label, name) => {
+    expect(Math.max(...(name.match(/\p{M}+/gu) ?? []).map(m => m.length))).toBeGreaterThanOrEqual(3);
+    expect(normalizeGuestName(name)).toBe(name);
+    const res = await post("/api/guest", { displayName: name });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(name);
   });
 
   test.each([
@@ -214,6 +242,8 @@ describe("combining marks", () => {
     ["Thai", "\u0E19\u0E49\u0E33\u0E1D\u0E19"],
     ["Hindi", "\u0905\u0928\u093F\u0930\u0941\u0926\u094D\u0927"],
     ["Hebrew with points", "\u05E9\u05C1\u05BC\u05B8\u05DC\u05D5\u05B9\u05DD"],
+    // Shin dot, dagesh, qamats and meteg: four stacked marks on one letter.
+    ["Hebrew with a meteg", "\u05E9\u05C1\u05BC\u05B8\u05BD\u05DC\u05D5\u05B9\u05DD"],
   ])("leaves %s names alone", (_label, name) => {
     expect(normalizeGuestName(name)).toBe(name.normalize("NFKC"));
   });
@@ -240,7 +270,8 @@ describe("length is measured on the name as shown", () => {
   test("the client measures the same way as the server", () => {
     expect(clientGuestName.GUEST_NAME_MAX).toBe(GUEST_NAME_MAX);
     for (const name of ["\uFDFA", "\uFF2Balle", "Ka\u200Blle  Anka", "\u0645\u06CC\u200C\u062E",
-      "e" + "\u0301\u0302\u0303\u0304\u0305", "\u{1F468}\u200D\u{1F469}", " \u3164x\u2800 "]) {
+      "e" + "\u0301\u0302\u0303\u0304\u0305", "\u{1F468}\u200D\u{1F469}", " \u3164x\u2800 ", "ကျော်",
+      "x" + "\u0301".repeat(9) + "\u093E" + "\u20DD".repeat(6)]) {
       expect(clientGuestName.normalizeGuestName(name)).toBe(normalizeGuestName(name));
     }
     expect(clientGuestName.guestNameTooLong("\uFDFA\uFDFA")).toBe(true);
