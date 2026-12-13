@@ -4,6 +4,7 @@ import { useAuth } from "../AuthContext.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { statusLabel } from "../i18n/tournamentStatus.js";
+import { matchLengthLabel } from "../i18n/matchLength.js";
 
 const S = {
   page: {
@@ -191,7 +192,7 @@ export default function Tournaments() {
                   <select style={S.select} value={form.match_length}
                     onChange={e => setField("match_length", Number(e.target.value))}>
                     {[1, 3, 5, 7].map(n => (
-                      <option key={n} value={n}>{n === 1 ? t("matchLength.one") : t("matchLength.bestOf", { n })}</option>
+                      <option key={n} value={n}>{matchLengthLabel(n, t)}</option>
                     ))}
                   </select>
                 </div>
@@ -252,7 +253,7 @@ export default function Tournaments() {
                     type:    t(`tournament.type.${tm.tournament_type}`),
                     count:   tm.player_count,
                     max:     tm.max_players,
-                    n:       tm.match_length,
+                    length:  matchLengthLabel(tm.match_length, t),
                     creator: tm.creator_name,
                   })}
                 </div>

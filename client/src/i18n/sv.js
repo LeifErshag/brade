@@ -67,7 +67,7 @@ export default {
   matchLength: {
     label: "Matchlängd",
     one: "1 parti",
-    bestOf: "Bäst av {n}",
+    games: "{n} partier",
   },
 
   // De officiella namnen på vinsttyperna i server/src/game/scoring.js.
@@ -317,7 +317,7 @@ export default {
     createFailed: "Kunde inte skapa turneringen",
     joinFailed: "Kunde inte gå med",
     empty: "Inga turneringar ännu. Skapa en för att komma igång!",
-    meta: "{type} · {count}/{max} spelare · Bäst av {n} · av {creator}",
+    meta: "{type} · {count}/{max} spelare · {length} · av {creator}",
     round: "Rond {n}",
   },
 
@@ -325,7 +325,7 @@ export default {
     back: "← Turneringar",
     notFound: "Turneringen hittades inte",
     roundOf: "Rond {n}/{total}",
-    meta: "{type} · Bäst av {n} · {count}/{max} spelare",
+    meta: "{type} · {length} · {count}/{max} spelare",
     createdBy: " · Skapad av {name}",
     complete: "Turneringen är avslutad",
     winner: "Vinnare: {name}",
