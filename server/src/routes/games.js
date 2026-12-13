@@ -119,7 +119,8 @@ router.post("/guest", validate(CreateGuestGameSchema), asyncHandler(async (req, 
   );
 
   const inviteUrl = `${process.env.CLIENT_ORIGIN}/game/${roomId}`;
-  return res.status(201).json({ roomId, inviteUrl, token, guestId });
+  // displayName: the name as shown, so the client can remember that one.
+  return res.status(201).json({ roomId, inviteUrl, token, guestId, displayName });
 }));
 
 // ── POST /api/games/ai-guest — create an AI game without logging in ──────────
@@ -134,7 +135,7 @@ router.post("/ai-guest", validate(CreateAiGuestGameSchema), asyncHandler(async (
     matchLength,
     guest:       true,
   });
-  return res.status(201).json({ roomId, token, guestId, isAi: true });
+  return res.status(201).json({ roomId, token, guestId, isAi: true, displayName: guestDisplayName });
 }));
 
 // ── POST /api/games/tutorial — start an unrated tutorial game vs the AI ──────

@@ -170,6 +170,7 @@ export default {
     guestNameLabel: "Ditt namn",
     guestNamePlaceholder: "Ditt namn",
     guestNameNeeded: "Skriv ditt namn för att skapa ett parti eller spela mot datorn.",
+    guestNameTooLong: "Namnet är för långt: högst {max} tecken, och vissa tecken räknas som flera.",
     guestHint: "Gästpartier räknas inte i statistiken. Logga in för att få ett ELO-tal och synas på topplistan.",
     findMatch: "Hitta en motspelare",
     findMatchButton: "Hitta match",
