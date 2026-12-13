@@ -88,6 +88,14 @@ describe("GET /api/games/active", () => {
     }]);
   });
 
+  test("a room without matchLength reports the games row's match_length", async () => {
+    query.mockResolvedValue({ rows: [{ room_id: "HHHHHHHH", match_length: 3 }] });
+    redisMget.mockResolvedValue([JSON.stringify(room("HHHHHHHH", { matchLength: undefined }))]);
+    const res = await get(signAccessToken(ME));
+    const [game] = await res.json();
+    expect(game.matchLength).toBe(3);
+  });
+
   test("no unfinished games → empty list without touching Redis", async () => {
     query.mockResolvedValue({ rows: [] });
     const res = await get(signAccessToken(ME));

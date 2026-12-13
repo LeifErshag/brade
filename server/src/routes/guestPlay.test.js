@@ -238,4 +238,12 @@ describe("GET /api/games/:roomId", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ roomId: "ROOM0001", status: "waiting", matchLength: 3, players: { white: HOST } });
   });
+
+  test("with a token, a room in progress is 403 for a non-participant", async () => {
+    store.set("room:ROOM0001", JSON.stringify(room("playing")));
+    const auth = { Authorization: `Bearer ${signGuestToken("44444444-4444-4444-4444-444444444444", "Kalle")}` };
+    const res = await fetch(`${base}/api/games/ROOM0001`, { headers: auth });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("Forbidden");
+  });
 });
