@@ -451,13 +451,15 @@ export default function Game() {
   // ── Game actions ──────────────────────────────────────────────────────────
   // send() returns false when the socket isn't open, so the action never left
   // the browser — surface that instead of letting it silently disappear.
+  // Returns whether the message was sent, so Board can re-enable Roll.
   function gameSend(msg) {
-    if (!send(msg)) { pushToast({ key: "game.notConnected" }); return; }
+    if (!send(msg)) { pushToast({ key: "game.notConnected" }); return false; }
     // The viewer's own action ends the game-result notice early.
     clearTimeout(gameResultTimer.current);
     setGameResult(null);
+    return true;
   }
-  function handleRoll()   { gameSend({ type: "ROLL" }); }
+  function handleRoll()   { return gameSend({ type: "ROLL" }); }
   function handlePass()   { gameSend({ type: "PASS" }); }
   function handleResign() { gameSend({ type: "RESIGN" }); }
   function handleMove(from, to, die) { gameSend({ type: "MOVE", from, to, die }); }
@@ -590,6 +592,7 @@ export default function Game() {
               myColor={myColor}
               playerInfo={room.playerInfo}
               onRoll={handleRoll}
+              requestEpoch={requestEpoch}
               onMove={handleMove}
               onPass={handlePass}
               onResign={handleResign}
