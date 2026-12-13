@@ -301,24 +301,28 @@ export default function Game() {
   // The invite screen (signed out, no guest token yet) looks the room up
   // first, as the start page's "Join with code" does, so a bad or expired code
   // is reported before the player picks a name rather than only once the
-  // socket connects. Best effort: if the lookup itself fails, the socket still
-  // reports a missing room later. Kept with its room id, so a stale result
-  // never shows for another room.
+  // socket connects. Only a missing room (404) or an invalid code (400) stops
+  // the page here. Anything else (rate limit, server error, no network) is
+  // best effort: the name form is shown, and the socket still reports a
+  // missing room later. Kept with its room id, so a stale result never shows
+  // for another room; until there is one, the page shows the placeholder.
   const [roomCheck, setRoomCheck] = useState(null); // { roomId, error }
   const onInviteScreen = !loading && !wsToken;
   useEffect(() => {
     if (!onInviteScreen) return;
     let cancelled = false;
     (async () => {
+      let error = null;
       try {
-        const res   = await fetch(`${API}/api/games/${encodeURIComponent(roomId)}`);
-        const error = await roomLookupError(res);
-        if (!cancelled) setRoomCheck({ roomId, error });
+        const res = await fetch(`${API}/api/games/${encodeURIComponent(roomId)}`);
+        if (res.status === 404 || res.status === 400) error = await roomLookupError(res);
       } catch { /* network: leave it to the socket */ }
+      if (!cancelled) setRoomCheck({ roomId, error });
     })();
     return () => { cancelled = true; };
   }, [onInviteScreen, roomId]);
-  const roomCheckError = roomCheck?.roomId === roomId ? roomCheck.error : null;
+  const roomChecked    = roomCheck?.roomId === roomId;
+  const roomCheckError = roomChecked ? roomCheck.error : null;
 
   async function handleJoinAsGuest() {
     const displayName = guestName.trim();
@@ -525,6 +529,10 @@ export default function Game() {
   const langToggle = <LanguageToggle />;
 
   if (loading && !guestToken) return <FullPage><p style={S.muted}>…</p></FullPage>;
+
+  // Signed out: wait for the room lookup, so the name form doesn't flash up
+  // before a bad code's error replaces it.
+  if (!wsToken && !roomChecked) return <FullPage><p style={S.muted}>…</p></FullPage>;
 
   // Not authenticated, and the room lookup found nothing to join.
   if (!wsToken && roomCheckError) return (
