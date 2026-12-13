@@ -240,6 +240,45 @@ describe("initWebSocketServer", () => {
     await new Promise((resolve) => wss.close(resolve));
     expect(clearSpy).toHaveBeenCalledWith(timer);
   });
+
+  test("logs a timed-out socket with its room and user, or bare if it never joined a room", async () => {
+    process.env.LOG_FORMAT = "json";
+    redisGet.mockResolvedValue(JSON.stringify({
+      players:    { white: OPPONENT_ID, black: USER_ID },
+      playerInfo: { white: { display_name: "Eve" }, black: { display_name: "Bob" } },
+      status:     "waiting",
+      gameState:  null,
+    }));
+    // A fake HTTP server: no port is opened. Sockets are added to the
+    // server's clients by hand, as ws does on an upgrade.
+    const wss = initWebSocketServer(new EventEmitter());
+    try {
+      const joined = fakeWs();
+      const stranger = fakeWs();
+      wss.clients.add(joined);
+      wss.clients.add(stranger);
+      await handleConnection(joined, { url: `/ws?token=${signAccessToken(USER_ID)}&room=${ROOM_ID}` });
+      expect(rooms.get(ROOM_ID)?.size).toBe(1);
+
+      jest.advanceTimersByTime(2 * HEARTBEAT_INTERVAL_MS);
+      expect(joined.terminate).toHaveBeenCalledTimes(1);
+      expect(stranger.terminate).toHaveBeenCalledTimes(1);
+
+      const timeouts = console.log.mock.calls
+        .map(([line]) => JSON.parse(line))
+        .filter((e) => e.msg === "WS heartbeat timeout");
+      expect(timeouts).toHaveLength(2);
+      expect(timeouts[0]).toMatchObject({ roomId: ROOM_ID, userId: USER_ID });
+      expect(timeouts[1]).not.toHaveProperty("roomId");
+      expect(timeouts[1]).not.toHaveProperty("userId");
+    } finally {
+      delete process.env.LOG_FORMAT;
+      wss.clients.clear();
+      wss.close();
+      jest.runAllTicks();
+      expect(jest.getTimerCount()).toBe(0);
+    }
+  });
 });
 
 describe("with a real ws server and clients", () => {

@@ -24,6 +24,10 @@ export const inFlightConnections = new Map();
 // forgotten as soon as one registers. Only ever set while a connect is in
 // flight, so entries never outlive the connects that created them.
 const pendingSeatReleases = new Map();
+// socketOwners: WeakMap<ws, {roomId, userId}> — the room and user of each
+// socket registered in `rooms`, so the heartbeat can name a timed-out
+// socket's player without scanning every room.
+const socketOwners = new WeakMap();
 
 // Test helper: number of seats still waiting to be released or confirmed.
 export function pendingSeatReleaseCount() {
@@ -52,12 +56,9 @@ export function initWebSocketServer(httpServer) {
 
 // Logs which player's socket missed its pong, when it has registered in a room.
 function logHeartbeatTimeout(ws) {
-  for (const [roomId, clients] of rooms) {
-    for (const c of clients) {
-      if (c.ws === ws) { log.info("WS heartbeat timeout", { roomId, userId: c.userId }); return; }
-    }
-  }
-  log.info("WS heartbeat timeout");
+  const owner = socketOwners.get(ws);
+  if (owner) log.info("WS heartbeat timeout", { roomId: owner.roomId, userId: owner.userId });
+  else log.info("WS heartbeat timeout");
 }
 
 export async function handleConnection(ws, req) {
@@ -202,6 +203,7 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
   if (!rooms.has(roomId)) rooms.set(roomId, new Set());
   const client = { ws, userId };
   rooms.get(roomId).add(client);
+  socketOwners.set(ws, { roomId, userId });
 
   if (!userConnections.has(userId)) userConnections.set(userId, new Set());
   userConnections.get(userId).add(ws);
@@ -243,6 +245,7 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
     log.info("WS disconnected", { roomId, userId, code });
     rooms.get(roomId)?.delete(client);
     if (rooms.get(roomId)?.size === 0) rooms.delete(roomId);
+    socketOwners.delete(ws);
 
     userConnections.get(userId)?.delete(ws);
     if (userConnections.get(userId)?.size === 0) userConnections.delete(userId);

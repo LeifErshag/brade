@@ -33,12 +33,18 @@ function runVerify(provider, profile) {
 describe("OAuth login upsert", () => {
   beforeEach(() => query.mockClear());
 
+  // The last column is the full parameter list: provider, oauth_id, the
+  // provider's name (only used for a first login) and the avatar URL.
   test.each([
-    ["google",    { id: "g1", displayName: "Provider Name", photos: [{ value: "https://a/x.png" }] }],
-    ["github",    { id: "h1", username: "provider-name", photos: [{ value: "https://a/y.png" }] }],
-    ["microsoft", { id: "m1", displayName: "Provider Name" }],
-    ["discord",   { id: "d1", username: "provider", avatar: "abc" }],
-  ])("%s: updates avatar_url only and returns the stored name", async (provider, profile) => {
+    ["google",    { id: "g1", displayName: "Provider Name", photos: [{ value: "https://a/x.png" }] },
+      ["google", "g1", "Provider Name", "https://a/x.png"]],
+    ["github",    { id: "h1", username: "provider-name", photos: [{ value: "https://a/y.png" }] },
+      ["github", "h1", "provider-name", "https://a/y.png"]],
+    ["microsoft", { id: "m1", displayName: "Provider Name" },
+      ["microsoft", "m1", "Provider Name", null]],
+    ["discord",   { id: "d1", username: "provider", avatar: "abc" },
+      ["discord", "d1", "provider", "https://cdn.discordapp.com/avatars/d1/abc.png"]],
+  ])("%s: updates avatar_url only and returns the stored name", async (provider, profile, expectedParams) => {
     const user = await runVerify(provider, profile);
 
     expect(query).toHaveBeenCalledTimes(1);
@@ -46,7 +52,10 @@ describe("OAuth login upsert", () => {
     const updateClause = sql.slice(sql.indexOf("DO UPDATE SET"), sql.indexOf("RETURNING"));
     expect(updateClause).toMatch(/avatar_url\s*=\s*EXCLUDED\.avatar_url/);
     expect(updateClause).not.toMatch(/display_name/);
-    expect(params[0]).toBe(provider);
+    // $3 (display_name) and $4 (avatar_url) are the provider's values: the
+    // INSERT uses both, the UPDATE only $4 (via EXCLUDED.avatar_url).
+    expect(sql).toMatch(/VALUES \(\$1, \$2, \$3, \$4\)/);
+    expect(params).toEqual(expectedParams);
     expect(user.display_name).toBe("Chosen");
   });
 });

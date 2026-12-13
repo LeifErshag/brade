@@ -192,18 +192,8 @@ describe("opponent reply search (#62)", () => {
     });
   });
 
-  test("performance: a wide-open doubles position is searched in full quickly", () => {
-    // Many blots and short stacks on both sides, white rolls 2-2: one of the
-    // heaviest positions found (about 170-220 ms measured after #75). Searched
-    // without the time budget (#106), so a slower search is not hidden by it.
-    const board = [2, 2, -2, -2, 0, -2, -2, 0, 1, 2, 0, 1, 0, -2, -2, 1, 1, 2, 1, -2, 0, 0, 2, -1];
-    const gs = { ...emptyGs("white"), board, dice: [2, 2, 2, 2] };
-    const t0 = Date.now();
-    const moves = expectimax.computeBestTurnSequence(gs, "white", Infinity);
-    const elapsed = Date.now() - t0;
-    expect(legalTurnSequences(gs, "white").map(s => s.moves)).toContainEqual(moves);
-    expect(elapsed).toBeLessThan(2500);
-  });
+  // The cost of a full search of a heavy position is checked, by counting
+  // its work rather than timing it, in expectimax.work.test.js (#269).
 });
 
 // ── The opponent's jan threat against us (#68) ───────────────────────────────
