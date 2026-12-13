@@ -374,6 +374,42 @@ describe("a rematch room that has expired (issue #247)", () => {
     expect((await getRoom(OLD)).rematchRoomId).toBe("LIVEROOM");
     expect(roomCount()).toBe(2);
   });
+
+  // Makes creating a games row fail while `fn` runs.
+  async function withGamesInsertFailing(fn) {
+    const realImpl = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      if (/INSERT INTO games/.test(sql)) throw new Error("postgres down");
+      return realImpl(sql, params);
+    });
+    try {
+      await fn();
+    } finally {
+      query.mockImplementation(realImpl);
+    }
+  }
+
+  test("if no new room can be made, everyone is shown the room without the dead one", async () => {
+    await putRoom(aiRoom({ rematchRoomId: GONE }));
+    await withGamesInsertFailing(() => expect(rematch(WHITE)).rejects.toThrow("postgres down"));
+
+    // Saved without the pointer, and broadcast, so no page keeps offering
+    // "Go to the new game" for a room that is gone.
+    expect((await getRoom(OLD)).rematchRoomId).toBeUndefined();
+    expect(events).toContainEqual({ broadcastState: OLD });
+    expect(readySent(WHITE)).toEqual([]);
+  });
+
+  test("a failure with no dead room dropped broadcasts nothing", async () => {
+    // The offers are only in memory when creating fails; nothing was saved.
+    await putRoom(finishedRoom());
+    await rematch(WHITE);
+    events.length = 0;
+    await withGamesInsertFailing(() => expect(rematch(BLACK)).rejects.toThrow("postgres down"));
+
+    expect(events).toEqual([]);
+    expect((await getRoom(OLD)).rematch).toEqual({ white: true, black: false });
+  });
 });
 
 describe("refused", () => {
@@ -469,6 +505,37 @@ describe("a guest's token", () => {
     const ws2 = fakeWs();
     await rematch(WHITE, "REMATCH", ws2);
     expect(ws2.sent).toEqual([{ type: "REMATCH_READY", roomId: rematchRoomId }]);
+  });
+
+  // Rooms from before playerInfo.isGuest: one guest, found by guestColor
+  // (default black). See isGuestSeat in handlers.js.
+  test("in a room from before the guest flags, the guest seat is found by guestColor", async () => {
+    await putRoom(finishedRoom({
+      hasGuest: true,
+      players:    { white: WHITE, black: GUEST },
+      playerInfo: { white: { display_name: "Alice", avatar_url: null }, black: { display_name: "Gäst", avatar_url: null } },
+    }));
+    await rematch(WHITE);
+    await rematch(GUEST);
+
+    const { rematchRoomId } = await getRoom(OLD);
+    expect(readySent(WHITE)).toEqual([{ type: "REMATCH_READY", roomId: rematchRoomId }]);
+    expect(guestTokenOf(readySent(GUEST)[0])).toMatchObject({ sub: GUEST, isGuest: true, display_name: "Gäst" });
+    // The signed-in host is written to the games row, the guest is not.
+    expect(inserts()[0][1]).toEqual([rematchRoomId, WHITE, 3]);
+    expect(query.mock.calls.some(([sql]) => /SET black_id/.test(sql))).toBe(false);
+  });
+
+  test("in an AI room from before the guest flags, guestColor white makes white the guest", async () => {
+    await putRoom(aiRoom({
+      createdBy: GUEST, hasGuest: true, guestColor: "white",
+      players:    { white: GUEST, black: AI_USER_ID },
+      playerInfo: { white: { display_name: "Gäst", avatar_url: null }, black: AI_DISPLAY },
+    }));
+    await rematch(GUEST);
+
+    expect(guestTokenOf(readySent(GUEST)[0]).sub).toBe(GUEST);
+    expect(inserts()[0][0]).toMatch(/VALUES \(\$1, NULL, \$2, \$3\)/);
   });
 
   test("REMATCH_READY goes out before the state broadcast", async () => {
