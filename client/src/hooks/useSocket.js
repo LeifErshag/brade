@@ -79,8 +79,12 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
           onMsgRef.current(JSON.parse(e.data));
         } catch (err) {
           // The start of the message goes to the server log. Messages carry
-          // room state only (no tokens or chat); remoteLog masks token-like text.
-          clientLog.error("[ws] could not handle message", { message: describeError(err), data: String(e.data).slice(0, 200) });
+          // room state, no chat, but REMATCH_READY can carry a guest's token.
+          // remoteLog masks a whole JWT, not one cut off at 200 characters,
+          // so a message that mentions a token is not sent at all.
+          const raw  = String(e.data);
+          const data = /token/i.test(raw) ? "[not logged: may carry a token]" : raw.slice(0, 200);
+          clientLog.error("[ws] could not handle message", { message: describeError(err), data });
         }
       };
 

@@ -13,7 +13,9 @@ import { log } from "../log.js";
 // Must run under roomId's lock and does not take it: its callers
 // (handleRoomMessage's REMATCH and connectToRoom) already hold it. The
 // rematch room's key is only read, so its lock is not needed: an expired
-// room is never recreated under the same id.
+// room is practically never recreated under the same id (newRoomId picks a
+// random id and does not check it against existing rooms, but with 16^8
+// (about 4 billion) possible ids, hitting the one that expired is negligible).
 export async function dropExpiredRematch(redis, roomId, room) {
   if (room.status !== "finished" || !room.rematchRoomId) return false;
   if (await redis.get(keys.room(room.rematchRoomId))) return false;

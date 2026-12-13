@@ -96,6 +96,7 @@ const S = {
   rematch:     { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, marginBottom: 16 },
   rematchText: { color: "#e8b86d", fontSize: 14, margin: 0 },
   btnRematchCancel: { background: "transparent", color: "#a07840", border: "1px solid #6b3a10", borderRadius: 8, padding: "6px 16px", fontSize: 13, cursor: "pointer" },
+  btnRematchCancelDis: { opacity: 0.5, cursor: "default" },
 
   muted:    { color: "#6b3a10", textAlign: "center" },
   errorMsg: { color: "#c0392b", textAlign: "center" },
@@ -166,6 +167,12 @@ export default function Game() {
   // room) can render first: until the new page takes over, "Play again" keeps
   // saying it is starting, as the start page's buttons do.
   const [leaving, setLeaving]               = useState(false);
+  // goToRematch asked the server for the rematch room and is waiting for
+  // REMATCH_READY: { roomId, epoch } (requestEpoch when it asked), else null.
+  const [rematchAsked, setRematchAsked]     = useState(null);
+  // The rematch room this page has set off for (goToRoom or goToRematch), so
+  // the rematchTarget effect below sends it on only once.
+  const sentTo                              = useRef(null);
   const handleIllegalAttempt = useCallback(({ from, to }) => {
     setIllegalAttempt({ from, to, n: Date.now() });
   }, []);
@@ -188,12 +195,13 @@ export default function Game() {
   // "Play again": the server has made the new room. A guest keeps the same
   // identity there. REMATCH_READY brings a guest a fresh token for that
   // identity (the old one expires a few hours after it was issued), which is
-  // stored under the new room id. Without one, e.g. when the page is sent on
-  // by seeing rematchRoomId in ROOM_STATE, the old token is copied instead,
-  // but never over a token already stored for the new room, which may be the
-  // fresh one.
+  // stored under the new room id. Without one (goToRematch got no answer: the
+  // socket was down or closed), the old token is copied instead, but never
+  // over a token already stored for the new room, which may be the fresh one.
   const goToRoom = useCallback((newRoomId, freshGuestToken) => {
     if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
+    sentTo.current = newRoomId;
+    setRematchAsked(null);
     if (guestToken && guestId) {
       const key = `guest_token_${newRoomId}`;
       if (typeof freshGuestToken === "string" && freshGuestToken) {
@@ -262,14 +270,21 @@ export default function Game() {
     onReconnecting: () => setWsStatus("reconnecting"),
   });
 
-  // "Go to the new game" on a result page reopened after the rematch was made.
-  // A guest asks the server again (REMATCH answers with REMATCH_READY and a
-  // fresh token); if the socket is down, or for a signed-in player, go
-  // straight there.
+  // To a rematch room this page knows from ROOM_STATE: "Go to the new game",
+  // or the rematchTarget effect below. The server is asked again first:
+  // REMATCH answers with REMATCH_READY (bringing a guest a fresh token), or,
+  // if that room has expired meanwhile, forgets it and starts afresh (a new
+  // match against the AI, or this player's offer), so the page is never sent
+  // to a room that is gone. Only if the socket is down, go straight there.
+  // The wait for the answer is shown, and ended, by the rematchAsked effect.
   const goToRematch = useCallback((newRoomId) => {
-    if (guestToken && !token && send({ type: "REMATCH" })) return;
+    sentTo.current = newRoomId;
+    if (send({ type: "REMATCH" })) {
+      setRematchAsked({ roomId: newRoomId, epoch: requestEpoch });
+      return;
+    }
     goToRoom(newRoomId);
-  }, [guestToken, token, send, goToRoom]);
+  }, [send, goToRoom, requestEpoch]);
 
   // Debounced user search
   useEffect(() => {
@@ -326,7 +341,10 @@ export default function Game() {
   // is sent on to it even if they missed REMATCH_READY, e.g. after a dropped
   // socket: in a human rematch the seat forfeits if they never arrive. Only a
   // rematch made while this page is open counts: reopening an old result page
-  // later shows it, with a "Go to the new game" button.
+  // later shows it, with a "Go to the new game" button. Sent on through
+  // goToRematch, so a guest gets a fresh token rather than copying the old
+  // one; and only once (sentTo), since REMATCH_READY may already have sent
+  // the page on and goToRematch changes with every reconnect.
   const rematchTarget = room?.status === "finished" && myColor && room.rematchRoomId
     && (room.isAi || room.rematch?.[myColor]) ? room.rematchRoomId : null;
   const rematchOnOpen = useRef(undefined); // rematchRoomId in the first state seen
@@ -337,8 +355,21 @@ export default function Game() {
     // Recorded here, in the same run as the check below, so the first state
     // seen never counts as a rematch made while the page was open.
     if (rematchOnOpen.current === undefined) rematchOnOpen.current = rematchRoomId;
-    if (rematchTarget && rematchTarget !== rematchOnOpen.current) goToRoom(rematchTarget);
-  }, [roomLoaded, rematchRoomId, rematchTarget, goToRoom]);
+    if (rematchTarget && rematchTarget !== rematchOnOpen.current && rematchTarget !== sentTo.current) {
+      goToRematch(rematchTarget);
+    }
+  }, [roomLoaded, rematchRoomId, rematchTarget, goToRematch]);
+
+  // Waiting for the answer to goToRematch's REMATCH ("Starting a new game…").
+  // If the room now names no rematch, or another one, the server forgot the
+  // one asked for (it had expired) and the page shows what to do instead. If
+  // the answer may never come (the socket closed or reconnected, or the
+  // server sent an error), go to the room with the token this page has.
+  useEffect(() => {
+    if (!rematchAsked) return;
+    if (rematchRoomId !== rematchAsked.roomId) { setRematchAsked(null); return; }
+    if (wsStatus !== "connected" || requestEpoch !== rematchAsked.epoch) goToRoom(rematchAsked.roomId);
+  }, [rematchAsked, rematchRoomId, wsStatus, requestEpoch, goToRoom]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
       room={room}
@@ -560,7 +591,7 @@ export default function Game() {
               room={room}
               myColor={myColor}
               rematch={!room.tournamentId && isPlayer && (
-                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} leaving={leaving} />
+                <Rematch room={room} myColor={myColor} send={send} onGoTo={goToRematch} pushToast={pushToast} requestEpoch={requestEpoch} leaving={leaving || rematchAsked !== null} />
               )}
             />
             {room.gameState && (
@@ -810,15 +841,14 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch, leaving
   const creating = pending && sent.creating;
 
   function request(type) {
-    if (type === "REMATCH" && pending) return;
+    if (pending) return;
     if (!send({ type })) { pushToast({ key: "game.notConnected" }); return; }
     // The button stays disabled until the server answers, so a double click
-    // sends one request. Against the AI, or accepting the other player's
-    // offer, this click creates the room: say so until the server sends us
-    // on. A first offer just waits for the state that shows it.
-    if (type === "REMATCH") {
-      setSent({ key: requestKey, creating: !!(room.isAi || room.rematch?.[opponent]) });
-    }
+    // sends one request (for "take back" too). Against the AI, or accepting
+    // the other player's offer, this click creates the room: say so until
+    // the server sends us on. A first offer just waits for the state that
+    // shows it.
+    setSent({ key: requestKey, creating: type === "REMATCH" && !!(room.isAi || room.rematch?.[opponent]) });
   }
 
   // On the way to the new room: a disabled button until that page is up.
@@ -850,7 +880,12 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch, leaving
     return (
       <div style={S.rematch}>
         <p style={S.rematchText} role="status">{t("result.rematchWaiting", { name })}</p>
-        <button type="button" style={S.btnRematchCancel} onClick={() => request("REMATCH_CANCEL")}>
+        <button
+          type="button"
+          style={pending ? { ...S.btnRematchCancel, ...S.btnRematchCancelDis } : S.btnRematchCancel}
+          disabled={pending}
+          onClick={() => request("REMATCH_CANCEL")}
+        >
           {t("result.rematchCancel")}
         </button>
       </div>

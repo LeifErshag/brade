@@ -89,6 +89,14 @@ async function forfeitIfStillDisconnected(roomId, color, userId, key, token) {
 // result) so a player who follows the old result page's link later sees
 // what happened instead of a missing room. userId is the player whose
 // forfeit timer fired, for the log line.
+//
+// A player whose connect reaches the server just as the timers fire can be
+// queued on the room's lock behind this section, and then arrives to "neither
+// player showed up in time". Not prevented, on purpose: they did arrive only
+// at the deadline, and letting them in would instead give the other player,
+// who has not arrived at all, a loss over a few milliseconds; a void costs
+// neither of them anything. The result says "in time" so that it stays true
+// for the late one.
 async function voidUnplayedMatch(redis, roomId, room, userId) {
   room.status      = "finished";
   endMatchState(room);
@@ -340,9 +348,13 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       }
       // The new room has its own TTL and can expire before this one (every
       // connect here resets this room's); a request then starts afresh.
-      if (room.rematchRoomId && !(await dropExpiredRematch(redis, roomId, room))) {
-        ws && send(ws, rematchReady(room, color, room.rematchRoomId));
-        break;
+      let dropped = false;
+      if (room.rematchRoomId) {
+        dropped = await dropExpiredRematch(redis, roomId, room);
+        if (!dropped) {
+          ws && send(ws, rematchReady(room, color, room.rematchRoomId));
+          break;
+        }
       }
       if (!room.isAi) {
         room.rematch = { white: false, black: false, ...room.rematch, [color]: true };
@@ -361,18 +373,30 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
         }
       }
 
-      const rematchId = room.isTutorial
-        ? await createTutorialRoom({
-            playerId: room.players.white, playerInfo: room.playerInfo.white, guest: isGuestSeat(room, "white"),
-          })
-        : room.isAi
-          ? await createAiRoom({
-              playerId:    room.players.white,
-              playerInfo:  room.playerInfo.white,
-              matchLength: room.matchLength,
-              guest:       isGuestSeat(room, "white"),
+      let rematchId = null;
+      try {
+        rematchId = room.isTutorial
+          ? await createTutorialRoom({
+              playerId: room.players.white, playerInfo: room.playerInfo.white, guest: isGuestSeat(room, "white"),
             })
-          : await createHumanRematchRoom(redis, room);
+          : room.isAi
+            ? await createAiRoom({
+                playerId:    room.players.white,
+                playerInfo:  room.playerInfo.white,
+                matchLength: room.matchLength,
+                guest:       isGuestSeat(room, "white"),
+              })
+            : await createHumanRematchRoom(redis, room);
+      } finally {
+        // An expired pointer was dropped and saved above, but no new room
+        // replaces it (creating it returned null or threw): show everyone the
+        // saved room, or other pages keep offering "Go to the new game" for a
+        // room that is gone until they reconnect. Only AI and tutorial rooms
+        // get here after a drop (it forgets the offers, so between humans this
+        // request is a first offer, saved and broadcast above), and those
+        // change nothing in `room` before creating, so it is what was saved.
+        if (!rematchId && dropped) broadcastState(roomId, room);
+      }
       if (!rematchId) {
         ws && send(ws, { type: "ERROR", message: "Game record not found" }); break;
       }
@@ -431,6 +455,14 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
 // WebSocket is refused. So each rematch hands a guest a fresh token for the
 // same guest id and name. Never logged; the caller sends it only to that
 // player's own sockets.
+//
+// A fresh token is signed on every call, also for a REMATCH to a finished
+// room whose rematch already exists ("Go to the new game"), so a guest can
+// keep their identity alive by asking again: in effect a sliding session.
+// That is intended and not capped. Asking needs an open socket here, which
+// needs a token that is still valid, so an expired guest cannot come back
+// this way; and a guest identity grants nothing that POST /api/guest does
+// not hand anyone, apart from staying the same player in their own rooms.
 function rematchReady(room, color, rematchId) {
   const msg = { type: "REMATCH_READY", roomId: rematchId };
   if (isGuestSeat(room, color)) {
@@ -857,6 +889,15 @@ function endMatchState(room) {
 // Whether the player in `color` is a guest (no users row). Guest seats are
 // marked with `playerInfo.isGuest`. Rooms created before that flag had exactly
 // one guest, recorded by `guestColor` (default black).
+//
+// The fallback is right for every room that can lack the flags: every path
+// that seats a guest has set it since signed-out players could host a game
+// (guest lobbies, AI and tutorial rooms, and a guest taking black on
+// connect), so a room with a guest but no flag predates that. Back then a
+// guest was either white against the AI or in the tutorial (both with
+// guestColor "white"), or took black in a signed-in player's lobby (no
+// guestColor, hence the default): one guest, never two. A room that has any
+// flag has one on every guest seat, so an unflagged seat in it is no guest.
 function isGuestSeat(room, color) {
   if (room.playerInfo?.[color]?.isGuest === true) return true;
   const flagged = ["white", "black"].some(c => room.playerInfo?.[c]?.isGuest === true);
