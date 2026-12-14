@@ -5,7 +5,7 @@ import { OFFICIAL_RULES_URL } from "../components/RulesContent.jsx";
 import { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { matchLengthLabel } from "../i18n/matchLength.js";
-import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, guestNameProblem, loadGuestName, saveGuestName } from "../guestName.js";
 import { roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
@@ -189,8 +189,9 @@ export default function Home() {
   }
 
   async function handleCreateAi() {
-    if (isGuest && guestNameTooLong(guestName)) {
-      setCreateError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+    const nameProblem = isGuest && guestNameProblem(guestName);
+    if (nameProblem) {
+      setCreateError(nameProblem);
       return;
     }
     setCreatingAi(true);
@@ -261,8 +262,9 @@ export default function Home() {
   }
 
   async function handleCreate() {
-    if (isGuest && guestNameTooLong(guestName)) {
-      setCreateError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+    const nameProblem = isGuest && guestNameProblem(guestName);
+    if (nameProblem) {
+      setCreateError(nameProblem);
       return;
     }
     setCreating(true);
