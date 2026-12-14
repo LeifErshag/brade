@@ -183,6 +183,21 @@ describe("issue #280: look-alikes, rn and invisible names", () => {
     ["Datorn with a zero", "Dat0rn"],
     ["rn for m", "Cornputer"],
     ["rn for m with a zero", "C0rnputer"],
+    // Review of #285: circles, small-capital gamma, the mill sign, "<>".
+    ["ideographic zero for o", "C\u3007mputer"],                   // C〇mputer
+    ["white circle for o", "C\u25CBmputer"],                       // C○mputer
+    ["large circle for o", "C\u25EFmputer"],                       // C◯mputer
+    ["heavy circle for o", "C\u2B58mputer"],                       // C⭘mputer
+    ["medium white circle for o", "C\u26AAmputer"],                // C⚪mputer
+    ["emoji circle for o", "C\u26AA\uFE0Fmputer"],                 // C⚪️mputer
+    ["black circle for o", "C\u25CFmputer"],                       // C●mputer
+    ["degree sign for o", "C\u00B0mputer"],                        // C°mputer
+    ["small-capital gamma for r", "Dato\u1D26n"],                  // Datoᴦn
+    ["small-capital gamma for r at the end", "Compute\u1D26"],     // Computeᴦ
+    ["mill sign for m", "Co\u20A5puter"],                          // Co₥puter
+    ["angle brackets for o", "C<>mputer"],
+    ["Lisu TSA for F, all-Lisu look-alike", "\uA4DA\uA4F3\uA4DF\uA4D1\uA4F4\uA4D4\uA4F0\uA4E3"],
+    ["Cherokee O with a bar", "C\u13BEmputer"],                    // CᎾmputer
   ])("rejects %s (%j) as reserved", async (_label, displayName) => {
     expect(isReservedGuestName(displayName)).toBe(true);
     const res = await post("/api/guest", { displayName });
@@ -200,6 +215,9 @@ describe("issue #280: look-alikes, rn and invisible names", () => {
     ["Polish", "Łukasz"],
     ["Serbian", "Đorđe"],
     ["brackets in a name", "Kalle (Anka)"],
+    ["angle brackets in a name", "<Kalle>"],
+    ["Tifinagh", "\u2D5C\u2D30\u2D4E\u2D30\u2D63\u2D49\u2D56\u2D5C"], // ⵜⴰⵎⴰⵣⵉⵖⵜ
+    ["Japanese with a long-vowel mark", "\u30B1\u30FC\u30BF"],     // ケータ
   ])("allows %s %j", async (_label, displayName) => {
     expect(isReservedGuestName(displayName)).toBe(false);
     const res = await post("/api/guest", { displayName });
@@ -213,6 +231,11 @@ describe("issue #280: look-alikes, rn and invisible names", () => {
     ["lone accent", "\u0301"],
     ["Hangul filler and grapheme joiner", "\u115F\u034F"],
     ["spaced-out marks", " \u0301 \uFE0F "],
+    ["musical null notehead", "\u{1D159}"],
+    ["null notehead with a mark", "\u{1D159}\u0301"],
+    ["ideographic half fill space and a mark", "\u303F\u034F"],
+    ["Egyptian hieroglyph blank and a mark", "\u{13441}\u034F"],
+    ["Hangul filler", "\u3164"],
   ];
 
   test.each(invisible)("rejects a name of only a %s", async (_label, displayName) => {
@@ -224,6 +247,12 @@ describe("issue #280: look-alikes, rn and invisible names", () => {
       expect(res.status).toBe(400);
       expect((await res.json()).issues[0].message).toBe("Name not visible");
     }
+  });
+
+  test("a name of only whitespace is still too short, not invisible", async () => {
+    const res = await post("/api/guest", { displayName: " \u3000 " });
+    expect(res.status).toBe(400);
+    expect((await res.json()).issues[0].message).toBe("Name too short");
   });
 
   const legitimate = [

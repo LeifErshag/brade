@@ -13,10 +13,11 @@ const KEY = "guest_name";
 // AI's name and its look-alikes; that check is left to the server.
 export const GUEST_NAME_MAX = 30;
 
-const BLANK_LETTERS = "ᅟᅠㅤﾠ";
+const BLANK_LETTERS = "ᅟᅠㅤﾠ\u{13441}\u{13442}";
+const BLANK_SYMBOLS = "⠀\u303F\u{1D159}";
 const INVISIBLE = new RegExp(
   `(?<=[\\p{L}\\p{M}](?<![${BLANK_LETTERS}]))([\\u200C\\u200D])(?=(?![${BLANK_LETTERS}])\\p{L})` +
-  `|[\\p{Cc}\\p{Cf}${BLANK_LETTERS}⠀]`,
+  `|[\\p{Cc}\\p{Cf}${BLANK_LETTERS}${BLANK_SYMBOLS}]`,
   "gu",
 );
 const SPACES = /[\s\p{Zs}\p{Zl}\p{Zp}]+/gu;
@@ -57,7 +58,7 @@ export function guestNameInvisible(name) {
 // Why the server would refuse the name before it is sent, as a msg() object
 // ({ key, params }), or null when the client sees no problem. Callers only ask
 // once something is typed, so a name that cleans down to nothing ("ㅤ") is
-// reported as invisible too (the server calls that one too short).
+// reported as invisible, as the server does.
 export function guestNameProblem(name) {
   if (guestNameTooLong(name)) return { key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } };
   if (guestNameInvisible(name)) return { key: "home.guestNameInvisible" };
