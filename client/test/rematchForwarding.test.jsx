@@ -9,6 +9,7 @@ import { I18nProvider } from "../src/i18n/I18nContext.jsx";
 import { STORAGE_KEY } from "../src/i18n/core.js";
 import en from "../src/i18n/en.js";
 import Game from "../src/pages/Game.jsx";
+import { FakeWebSocket, allSent, reconnect, socket } from "./fakeWebSocket.js";
 
 // Hoisted with the vi.mock calls below, which run before the imports.
 const { OLD_ROOM } = vi.hoisted(() => ({ OLD_ROOM: "OLDROOM1" }));
@@ -37,51 +38,7 @@ vi.mock("../src/components/RulesDrawer.jsx",   () => ({ default: () => null }));
 vi.mock("../src/components/ReportProblem.jsx", () => ({ default: () => null }));
 vi.mock("../src/components/TutorialCoach.jsx", () => ({ default: () => null }));
 
-// A WebSocket the test drives by hand: open(), receive(msg), drop().
-class FakeWebSocket {
-  static CONNECTING = 0;
-  static OPEN       = 1;
-  static CLOSING    = 2;
-  static CLOSED     = 3;
-  static all = [];
-
-  constructor(url) {
-    this.url        = url;
-    this.readyState = FakeWebSocket.CONNECTING;
-    this.sent       = [];
-    FakeWebSocket.all.push(this);
-  }
-  send(data) { this.sent.push(JSON.parse(data)); }
-  close()    { this.readyState = FakeWebSocket.CLOSED; }
-
-  open() {
-    act(() => {
-      this.readyState = FakeWebSocket.OPEN;
-      this.onopen?.();
-    });
-  }
-  receive(msg) {
-    act(() => { this.onmessage?.({ data: JSON.stringify(msg) }); });
-  }
-  drop() {
-    act(() => {
-      this.readyState = FakeWebSocket.CLOSED;
-      this.onclose?.({ code: 1006, reason: "", wasClean: false });
-    });
-  }
-}
-
-const socket   = () => FakeWebSocket.all.at(-1);
-const allSent  = () => FakeWebSocket.all.flatMap(ws => ws.sent);
 const rematchRequests = () => allSent().filter(m => m.type === "REMATCH");
-
-// Wait out useSocket's reconnect backoff, then open the new socket.
-function reconnect() {
-  const before = FakeWebSocket.all.length;
-  act(() => { vi.advanceTimersByTime(2000); });
-  expect(FakeWebSocket.all.length).toBe(before + 1);
-  socket().open();
-}
 
 function finishedRoom(over = {}) {
   return {
@@ -281,18 +238,85 @@ describe("waiting for the answer to REMATCH (\"Starting a new game\")", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   }
 
-  it("ends when the socket closes: the page goes on with the token it has", () => {
+  it("survives the socket closing: after the reconnect it asks again, once", () => {
     waiting();
     socket().drop();
+    // Still waiting, with nothing stored for the new room.
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(startingButton()).not.toBeNull();
+    expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBeNull();
+
+    // Nothing is sent before the new connection's first state: the server
+    // would not read it yet.
+    reconnect();
+    expect(socket().sent).toEqual([]);
+    socket().receive({ type: "ROOM_STATE", room: rematchMade(guestRoom()) });
+    expect(socket().sent).toEqual([{ type: "REMATCH" }]);
+    expect(startingButton()).not.toBeNull();
+
+    // A repeated state asks no second time on this connection.
+    socket().receive({ type: "ROOM_STATE", room: rematchMade(guestRoom()) });
+    expect(rematchRequests()).toHaveLength(2);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    socket().receive({ type: "REMATCH_READY", roomId: NEW_ROOM, guestToken: "fresh-guest-token" });
+    expectSentOnceTo(NEW_ROOM);
+    expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBe("fresh-guest-token");
+    expect(sessionStorage.getItem(`guest_id_${NEW_ROOM}`)).toBe(GUEST);
+  });
+
+  it("asks once per connection, however often the socket closes", () => {
+    waiting();
+    for (let i = 0; i < 2; i++) {
+      socket().drop();
+      reconnect();
+      socket().receive({ type: "ROOM_STATE", room: rematchMade(guestRoom()) });
+      socket().receive({ type: "ROOM_STATE", room: rematchMade(guestRoom()) });
+      expect(socket().sent).toEqual([{ type: "REMATCH" }]);
+    }
+    expect(rematchRequests()).toHaveLength(3);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(startingButton()).not.toBeNull();
+  });
+
+  it("after a reconnect, asks nothing if the rematch room has expired meanwhile", () => {
+    waiting();
+    socket().drop();
+    reconnect();
+    // The server forgot the expired room when the page reconnected.
+    socket().receive({
+      type: "ROOM_STATE",
+      room: finishedRoom(guestRoom({ rematch: { white: true, black: false } })),
+    });
+    expect(socket().sent).toEqual([]);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(startingButton()).toBeNull();
+    expect(screen.getByRole("button", { name: en.result.rematchCancel })).not.toBeNull();
+  });
+
+  it("goes on with the token it has when reconnecting fails", () => {
+    waiting();
+    // The server rejects the connection for good (room not found):
+    // useSocket gives up.
+    socket().drop(4003);
     expectSentOnceTo(NEW_ROOM);
     expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBe("old-guest-token");
     expect(sessionStorage.getItem(`guest_id_${NEW_ROOM}`)).toBe(GUEST);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+  });
 
-    // Reconnecting to the old room sends it nowhere a second time.
+  it("goes on when the server sends an error after the reconnect's ask", () => {
+    waiting();
+    socket().drop();
     reconnect();
     socket().receive({ type: "ROOM_STATE", room: rematchMade(guestRoom()) });
-    expect(mocks.navigate).toHaveBeenCalledTimes(1);
-    expect(rematchRequests()).toHaveLength(1);
+    expect(rematchRequests()).toHaveLength(2);
+    socket().receive({ type: "ERROR", message: "Game record not found" });
+    expectSentOnceTo(NEW_ROOM);
+    expect(rematchRequests()).toHaveLength(2);
+    expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBe("old-guest-token");
   });
 
   it("ends when the server sends an error", () => {
@@ -308,7 +332,7 @@ describe("waiting for the answer to REMATCH (\"Starting a new game\")", () => {
   it("never overwrites a fresh token already stored for the new room", () => {
     waiting();
     sessionStorage.setItem(`guest_token_${NEW_ROOM}`, "fresh-guest-token");
-    socket().drop();
+    socket().drop(4003);
     expectSentOnceTo(NEW_ROOM);
     expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBe("fresh-guest-token");
   });
@@ -332,5 +356,57 @@ describe("waiting for the answer to REMATCH (\"Starting a new game\")", () => {
     fireEvent.click(screen.getByRole("button", { name: en.result.rematchGoTo }));
     expect(rematchRequests()).toHaveLength(0);
     expectSentOnceTo(NEW_ROOM);
+  });
+});
+
+describe("taking back a rematch offer", () => {
+  const cancelButton = () => screen.getByRole("button", { name: en.result.rematchCancel });
+  const cancels      = () => allSent().filter(m => m.type === "REMATCH_CANCEL");
+  // This player has offered a rematch and is waiting for the other.
+  function offered() {
+    openPage(finishedRoom({ rematch: { white: true, black: false } }));
+    expect(cancelButton().disabled).toBe(false);
+  }
+
+  it("sends one REMATCH_CANCEL for a double click", () => {
+    offered();
+    fireEvent.click(cancelButton());
+    fireEvent.click(cancelButton());
+    expect(cancels()).toHaveLength(1);
+    expect(cancelButton().disabled).toBe(true);
+  });
+
+  it("is enabled again after a few seconds if no state arrives", () => {
+    offered();
+    fireEvent.click(cancelButton());
+    act(() => { vi.advanceTimersByTime(3900); });
+    expect(cancelButton().disabled).toBe(true);
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(cancelButton().disabled).toBe(false);
+    fireEvent.click(cancelButton());
+    expect(cancels()).toHaveLength(2);
+  });
+
+  it("is enabled again by the next state, even one that still shows the offer", () => {
+    offered();
+    fireEvent.click(cancelButton());
+    expect(cancelButton().disabled).toBe(true);
+    // E.g. a spectator arrived: the server ignored the take-back.
+    socket().receive({ type: "ROOM_STATE", room: finishedRoom({ rematch: { white: true, black: false } }), spectatorCount: 1 });
+    expect(cancelButton().disabled).toBe(false);
+    // The timer of the earlier click does not disable it again or misfire.
+    fireEvent.click(cancelButton());
+    expect(cancels()).toHaveLength(2);
+    expect(cancelButton().disabled).toBe(true);
+    act(() => { vi.advanceTimersByTime(4000); });
+    expect(cancelButton().disabled).toBe(false);
+  });
+
+  it("leaves \"Play again\" once the state shows the offer taken back", () => {
+    offered();
+    fireEvent.click(cancelButton());
+    socket().receive({ type: "ROOM_STATE", room: finishedRoom() });
+    const playAgain = screen.getByRole("button", { name: en.result.playAgain });
+    expect(playAgain.disabled).toBe(false);
   });
 });

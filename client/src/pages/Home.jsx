@@ -56,6 +56,8 @@ const S = {
   },
   error: { color: "#c0392b", fontSize: 12, marginTop: 6 },
   hint:  { color: "#a07840", fontSize: 12, marginTop: 8 },
+  watchOffer: { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, marginTop: 8 },
+  watchText:  { color: "#a07840", fontSize: 12, margin: 0, maxWidth: 340 },
   activeBox: {
     margin: "24px auto 0", maxWidth: 420, padding: "14px 16px",
     border: "1px solid #e8b86d", borderRadius: 10, background: "#3a1a00",
@@ -101,6 +103,9 @@ export default function Home() {
   // translated at render time, so they follow a language switch.
   const [joinError, setJoinError]       = useState(null);
   const [joining, setJoining]           = useState(false);
+  // A game already under way that the signed-in user is not playing in: the
+  // lookup refuses it (403), but anyone may watch it, so offer that instead.
+  const [watchRoom, setWatchRoom]       = useState(null);
   const [createError, setCreateError]   = useState(null);
   const [startingTutorial, setStartingTutorial] = useState(false);
   const [tutorialError, setTutorialError]       = useState(null);
@@ -302,6 +307,7 @@ export default function Home() {
       return;
     }
     setJoinError(null);
+    setWatchRoom(null);
     setJoining(true);
     try {
       // Signed out, the lookup only says whether the room exists; the game
@@ -309,6 +315,7 @@ export default function Home() {
       const res = isGuest
         ? await fetch(`${API}/api/games/${code}`)
         : await authFetch(`/api/games/${code}`);
+      if (res.status === 403) { setWatchRoom(code); return; }
       const error = await roomLookupError(res);
       if (error) setJoinError(error);
       else navigate(`/game/${code}`);
@@ -438,6 +445,7 @@ export default function Home() {
                     value={roomCode}
                     onChange={e => {
                       setJoinError(null);
+                      setWatchRoom(null);
                       setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""));
                     }}
                     onKeyDown={e => e.key === "Enter" && handleJoin()}
@@ -447,6 +455,14 @@ export default function Home() {
                   </button>
                 </div>
                 {joinError && <p style={S.error}>{msg(joinError)}</p>}
+                {watchRoom && (
+                  <div style={S.watchOffer} role="status">
+                    <p style={S.watchText}>{t("home.watchOffer")}</p>
+                    <button onClick={() => navigate(`/game/${watchRoom}`)} style={S.btnPrimary}>
+                      {t("home.watchButton")}
+                    </button>
+                  </div>
+                )}
               </div>
             </>
           ) : (
@@ -516,6 +532,7 @@ export default function Home() {
                     value={roomCode}
                     onChange={e => {
                       setJoinError(null);
+                      setWatchRoom(null);
                       setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""));
                     }}
                     onKeyDown={e => e.key === "Enter" && handleJoin()}
