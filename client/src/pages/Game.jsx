@@ -163,6 +163,13 @@ export default function Game() {
   // request that got an error, or may have been lost with the socket, stops
   // waiting.
   const [requestEpoch, setRequestEpoch]     = useState(0);
+  // Board's roll guard (see rollSentFor in Board.jsx) is released when this
+  // changes: on every server error, and on the first ROOM_STATE after each
+  // (re)connect, once the page shows the server's current state again.
+  // Not on the reconnect itself: until that ROOM_STATE arrives, the page may
+  // still show a roll the server already has (issue #281).
+  const [rollEpoch, setRollEpoch]           = useState(0);
+  const awaitingFreshState                  = useRef(false);
   // Set once the page is on its way to the rematch room. The navigation runs
   // as a transition, so the old room's next ROOM_STATE (which names the new
   // room) can render first: until the new page takes over, "Play again" keeps
@@ -226,6 +233,10 @@ export default function Game() {
       case "ROOM_STATE":
         setRoom(msg.room);
         setSpectatorCount(msg.spectatorCount ?? 0);
+        if (awaitingFreshState.current) {
+          awaitingFreshState.current = false;
+          setRollEpoch(n => n + 1);
+        }
         // Deliberately keeps the game-result notice: in AI rooms the AI may
         // open the next game within a second, which would otherwise hide it.
         break;
@@ -243,6 +254,7 @@ export default function Game() {
       case "ERROR":
         pushToast({ server: msg.message });
         setRequestEpoch(n => n + 1);
+        setRollEpoch(n => n + 1);
         break;
     }
   }, [pushToast, goToRoom]);
@@ -266,7 +278,11 @@ export default function Game() {
     roomId: (wsToken && !loading) ? roomId : null,
     token:  wsToken,
     onMessage: handleMessage,
-    onOpen:  () => { setWsStatus("connected"); setRequestEpoch(n => n + 1); },
+    onOpen:  () => {
+      setWsStatus("connected");
+      setRequestEpoch(n => n + 1);
+      awaitingFreshState.current = true;
+    },
     onClose: () => setWsStatus("disconnected"),
     onReconnecting: () => setWsStatus("reconnecting"),
   });
@@ -664,7 +680,7 @@ export default function Game() {
               myColor={myColor}
               playerInfo={room.playerInfo}
               onRoll={handleRoll}
-              requestEpoch={requestEpoch}
+              rollEpoch={rollEpoch}
               onMove={handleMove}
               onPass={handlePass}
               onResign={handleResign}

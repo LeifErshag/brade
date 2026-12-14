@@ -97,6 +97,11 @@ export function initGame() {
     rolledDice: [],          // original roll (for display)
     legalMoves: [],
     moveSeq:    0,
+    // Rolls made so far in this game. Every roll adds one, so the value
+    // names the current chance to roll: clients use it to send only one
+    // ROLL per chance (issue #281). Saved state from before this field has
+    // none; read it as 0.
+    rollCount:  0,
     firstMove:  true,        // teka/first-move marker (informational)
   };
 }
