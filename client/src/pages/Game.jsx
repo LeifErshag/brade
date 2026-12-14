@@ -11,7 +11,7 @@ import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
 import { GUEST_NAME_MAX, guestNameError, guestNameProblem, loadGuestName, saveGuestName } from "../guestName.js";
-import { roomLookupError } from "../roomLookup.js";
+import { ROOM_LOOKUP_TIMEOUT_MS, roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
 
@@ -170,6 +170,8 @@ export default function Game() {
   const [leaving, setLeaving]               = useState(false);
   // goToRematch asked the server for the rematch room and is waiting for
   // REMATCH_READY: { roomId, epoch } (requestEpoch when it asked), else null.
+  // While the socket is down it also holds lostWith: the room state shown
+  // when the socket went (see the rematchAsked effect).
   const [rematchAsked, setRematchAsked]     = useState(null);
   // The rematch room this page has set off for (goToRoom or goToRematch), so
   // the rematchTarget effect below sends it on only once.
@@ -197,8 +199,9 @@ export default function Game() {
   // identity there. REMATCH_READY brings a guest a fresh token for that
   // identity (the old one expires a few hours after it was issued), which is
   // stored under the new room id. Without one (goToRematch got no answer: the
-  // socket was down or closed), the old token is copied instead, but never
-  // over a token already stored for the new room, which may be the fresh one.
+  // socket was down, could not reconnect, or the server sent an error), the
+  // old token is copied instead, but never over a token already stored for
+  // the new room, which may be the fresh one.
   const goToRoom = useCallback((newRoomId, freshGuestToken) => {
     if (!/^[A-Z0-9]{8}$/.test(newRoomId ?? "")) return;
     sentTo.current = newRoomId;
@@ -304,22 +307,30 @@ export default function Game() {
   // socket connects. Only a missing room (404) or an invalid code (400) stops
   // the page here. Anything else (rate limit, server error, no network) is
   // best effort: the name form is shown, and the socket still reports a
-  // missing room later. Kept with its room id, so a stale result never shows
-  // for another room; until there is one, the page shows the placeholder.
+  // missing room later. So is a lookup that hangs: it is given up after
+  // ROOM_LOOKUP_TIMEOUT_MS. Kept with its room id, so a stale result never
+  // shows for another room; until there is one, the page shows the placeholder.
   const [roomCheck, setRoomCheck] = useState(null); // { roomId, error }
   const onInviteScreen = !loading && !wsToken;
   useEffect(() => {
     if (!onInviteScreen) return;
     let cancelled = false;
+    const lookup = new AbortController();
+    const timer  = setTimeout(() => lookup.abort(), ROOM_LOOKUP_TIMEOUT_MS);
     (async () => {
       let error = null;
       try {
-        const res = await fetch(`${API}/api/games/${encodeURIComponent(roomId)}`);
+        const res = await fetch(`${API}/api/games/${encodeURIComponent(roomId)}`, { signal: lookup.signal });
         if (res.status === 404 || res.status === 400) error = await roomLookupError(res);
-      } catch { /* network: leave it to the socket */ }
+      } catch { /* network or timed out: leave it to the socket */ }
+      clearTimeout(timer);
       if (!cancelled) setRoomCheck({ roomId, error });
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      lookup.abort();
+    };
   }, [onInviteScreen, roomId]);
   const roomChecked    = roomCheck?.roomId === roomId;
   const roomCheckError = roomChecked ? roomCheck.error : null;
@@ -394,14 +405,33 @@ export default function Game() {
 
   // Waiting for the answer to goToRematch's REMATCH ("Starting a new game…").
   // If the room now names no rematch, or another one, the server forgot the
-  // one asked for (it had expired) and the page shows what to do instead. If
-  // the answer may never come (the socket closed or reconnected, or the
-  // server sent an error), go to the room with the token this page has.
+  // one asked for (it had expired) and the page shows what to do instead.
+  // If the socket closes, the answer is lost with it: the page waits for the
+  // reconnect and asks again, once per connection, rather than going on with
+  // a token that may belong to the expired room. It asks only once the new
+  // connection's first state has arrived (a new room object): the server
+  // reads messages only from then on, and that state may show the rematch
+  // room has expired. The page goes to the room with the token it has only
+  // if the answer can no longer come: reconnecting failed for good, the
+  // socket could not send, or the server sent an error.
   useEffect(() => {
     if (!rematchAsked) return;
-    if (rematchRoomId !== rematchAsked.roomId) { setRematchAsked(null); return; }
-    if (wsStatus !== "connected" || requestEpoch !== rematchAsked.epoch) goToRoom(rematchAsked.roomId);
-  }, [rematchAsked, rematchRoomId, wsStatus, requestEpoch, goToRoom]);
+    const asked = rematchAsked.roomId;
+    if (rematchRoomId !== asked) { setRematchAsked(null); return; }
+    if (wsStatus === "disconnected") { goToRoom(asked); return; }
+    if (wsStatus !== "connected") {
+      // Remember the state shown when the socket went, to tell the next one.
+      if (!rematchAsked.lostWith) setRematchAsked({ ...rematchAsked, lostWith: room });
+      return;
+    }
+    if (rematchAsked.lostWith) {
+      if (room === rematchAsked.lostWith) return;
+      if (send({ type: "REMATCH" })) setRematchAsked({ roomId: asked, epoch: requestEpoch });
+      else goToRoom(asked);
+      return;
+    }
+    if (requestEpoch !== rematchAsked.epoch) goToRoom(asked);
+  }, [rematchAsked, rematchRoomId, room, wsStatus, requestEpoch, goToRoom, send]);
   const coach = isTutorial && isPlayer && (
     <TutorialCoach
       room={room}
@@ -870,6 +900,10 @@ function gameResultText({ winner, winType: type }, room, myColor, t, winType) {
   return label ? t("game.noticeWithType", { who, label }) : who;
 }
 
+// How long the rematch take-back button stays disabled after a click when no
+// new state arrives.
+const CANCEL_RETRY_MS = 4000;
+
 // "Play again" under the match result. Against the computer one click starts
 // the new match. Between two players both must click: the first sees that
 // they are waiting (and can take it back), the other sees the offer.
@@ -881,13 +915,22 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch, leaving
   // ours because the other player had left), means no room is coming from it,
   // so the button can be used again.
   const requestKey = `${requestEpoch}:${!!room.rematch?.white}:${!!room.rematch?.black}`;
-  const [sent, setSent] = useState(null); // { key, creating }
+  const [sent, setSent] = useState(null); // { key, creating, cancel, room }
   // Forget the request as soon as the key moves on. Otherwise the offers
   // could come back round to the same values (offer, then take it back) and
-  // the old request would keep the button disabled for good.
-  if (sent && sent.key !== requestKey) setSent(null);
+  // the old request would keep the button disabled for good. A take-back is
+  // also forgotten at the next state (a new room object) even if it still
+  // shows our offer, or after CANCEL_RETRY_MS (the effect below), so the
+  // button can't stay disabled if the server ever let one pass unanswered.
+  if (sent && (sent.key !== requestKey || (sent.cancel && sent.room !== room))) setSent(null);
   const pending  = sent?.key === requestKey;
   const creating = pending && sent.creating;
+
+  useEffect(() => {
+    if (!sent?.cancel) return;
+    const timer = setTimeout(() => setSent(s => (s === sent ? null : s)), CANCEL_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [sent]);
 
   function request(type) {
     if (pending) return;
@@ -897,7 +940,12 @@ function Rematch({ room, myColor, send, onGoTo, pushToast, requestEpoch, leaving
     // the other player's offer, this click creates the room: say so until
     // the server sends us on. A first offer just waits for the state that
     // shows it.
-    setSent({ key: requestKey, creating: type === "REMATCH" && !!(room.isAi || room.rematch?.[opponent]) });
+    setSent({
+      key:      requestKey,
+      creating: type === "REMATCH" && !!(room.isAi || room.rematch?.[opponent]),
+      cancel:   type === "REMATCH_CANCEL",
+      room,
+    });
   }
 
   // On the way to the new room: a disabled button until that page is up.
