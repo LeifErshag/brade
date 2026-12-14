@@ -183,7 +183,7 @@ export default {
     roomCodePlaceholder: "RUMSKOD",
     roomCodeFormat: "Rumskoder har 8 tecken (A–Z, 0–9)",
     roomNotFound: "Rummet hittades inte",
-    watchOffer: "Du är inte med i det partiet, och det går inte längre att gå med i det. Du kan titta på det i stället.",
+    watchOffer: "Du är inte med i det partiet och kan inte längre gå med i det. Du kan titta på det i stället.",
     watchButton: "Titta",
     footer: "Spelreglerna kommer från {org}.",
     footerLink: "Läs de officiella spelreglerna ↗",
