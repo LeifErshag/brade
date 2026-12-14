@@ -185,6 +185,73 @@ describe("ROLL", () => {
   });
 });
 
+// ── ROLL carrying the rollCount the client saw (issue #288) ─────────────────
+
+async function rollWith(roomId, userId, rollCount) {
+  const { sent, ws } = fakeWs();
+  await handleMessage({ msg: { type: "ROLL", rollCount }, userId, roomId, ws });
+  return sent;
+}
+
+describe("ROLL with rollCount", () => {
+  test("rolls when the count is the current one", async () => {
+    await putRoom(humanRoom("RSTALE01", { rollCount: 4 }));
+
+    expect(await rollWith("RSTALE01", WHITE_ID, 4)).toEqual([]);
+
+    expect((await getRoom("RSTALE01")).gameState).toMatchObject({ phase: "moving", rollCount: 5 });
+    expect(broadcastStates).toHaveLength(1);
+  });
+
+  test("a second ROLL for a roll already made is ignored: no ERROR, but the sender gets the state", async () => {
+    await putRoom(humanRoom("RSTALE02", { rollCount: 4 }));
+    await rollWith("RSTALE02", WHITE_ID, 4);
+    const after = await fakeRedis.get("room:RSTALE02");
+    broadcastStates.length = 0;
+
+    const sent = await rollWith("RSTALE02", WHITE_ID, 4);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "ROOM_STATE", spectatorCount: 0 });
+    expect(sent[0].room).toEqual(JSON.parse(after));
+    expect(await fakeRedis.get("room:RSTALE02")).toBe(after);
+    expect(broadcastStates).toEqual([]);
+  });
+
+  test("a stale ROLL is ignored even when it is the sender's turn to roll again", async () => {
+    // The count moved on (the opponent has rolled since), so this ROLL was
+    // meant for an earlier chance and must not take the new one.
+    await putRoom(humanRoom("RSTALE03", { rollCount: 6 }));
+    const before = await fakeRedis.get("room:RSTALE03");
+
+    const sent = await rollWith("RSTALE03", WHITE_ID, 4);
+
+    expect(sent.map((m) => m.type)).toEqual(["ROOM_STATE"]);
+    expect(await fakeRedis.get("room:RSTALE03")).toBe(before);
+  });
+
+  test("a count from state saved without rollCount is read as 0", async () => {
+    const room = humanRoom("RSTALE04");
+    delete room.gameState.rollCount;
+    await putRoom(room);
+
+    expect(await rollWith("RSTALE04", WHITE_ID, 0)).toEqual([]);
+    expect((await getRoom("RSTALE04")).gameState.rollCount).toBe(1);
+  });
+
+  test("a rollCount that is not a whole number is ignored, as from an older client", async () => {
+    await putRoom(humanRoom("RSTALE05", { rollCount: 4, phase: "moving" }));
+
+    expect(await rollWith("RSTALE05", WHITE_ID, "3")).toEqual([{ type: "ERROR", message: "Not rolling phase" }]);
+  });
+
+  test("a spectator is still told it is not a player", async () => {
+    await putRoom(humanRoom("RSTALE06", { rollCount: 4 }));
+
+    expect(await rollWith("RSTALE06", WATCHER, 3)).toEqual([{ type: "ERROR", message: "Not a player" }]);
+  });
+});
+
 // ── The AI's roll, and the next game of a match ─────────────────────────────
 
 // Jan at the roll (as in aiNextGame.test.js): black's own checkers stand on

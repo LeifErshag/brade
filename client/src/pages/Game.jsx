@@ -10,7 +10,7 @@ import LanguageToggle, { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
-import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, guestNameProblem, loadGuestName, saveGuestName } from "../guestName.js";
 import { ROOM_LOOKUP_TIMEOUT_MS, roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
@@ -354,8 +354,9 @@ export default function Game() {
   async function handleJoinAsGuest() {
     const displayName = guestName.trim();
     if (!displayName) return;
-    if (guestNameTooLong(displayName)) {
-      setGuestJoinError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+    const nameProblem = guestNameProblem(displayName);
+    if (nameProblem) {
+      setGuestJoinError(nameProblem);
       return;
     }
     setGuestJoining(true);
@@ -563,7 +564,12 @@ export default function Game() {
     setGameResult(null);
     return true;
   }
-  function handleRoll()   { return gameSend({ type: "ROLL" }); }
+  // rollCount is the one on screen when the player rolled (see Board). The
+  // server ignores a ROLL whose count is no longer the current one (issue
+  // #288). State from a server without rollCount sends none, as before.
+  function handleRoll(rollCount) {
+    return gameSend(Number.isInteger(rollCount) ? { type: "ROLL", rollCount } : { type: "ROLL" });
+  }
   function handlePass()   { gameSend({ type: "PASS" }); }
   function handleResign() { gameSend({ type: "RESIGN" }); }
   function handleMove(from, to, die) { gameSend({ type: "MOVE", from, to, die }); }

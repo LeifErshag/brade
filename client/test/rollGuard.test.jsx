@@ -201,7 +201,7 @@ describe("after a reconnect", () => {
     socket().receive(state({ rollCount: 4 }));
     clickRoll();
     expect(rolls()).toHaveLength(2);
-    expect(socket().sent).toEqual([{ type: "ROLL" }]);
+    expect(socket().sent).toEqual([{ type: "ROLL", rollCount: 4 }]);
   });
 });
 
@@ -240,6 +240,24 @@ describe("a new chance to roll", () => {
     socket().receive(state({}));
     clickRoll();
     expect(rolls()).toHaveLength(2);
+  });
+});
+
+describe("the rollCount sent with ROLL (issue #288)", () => {
+  it("is the one on screen when the player rolls", () => {
+    openPage({ rollCount: 4 });
+    clickRoll();
+    socket().receive(state({ rollCount: 6 }));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", bubbles: true }));
+    });
+    expect(rolls()).toEqual([{ type: "ROLL", rollCount: 4 }, { type: "ROLL", rollCount: 6 }]);
+  });
+
+  it("is left out for state saved without rollCount", () => {
+    openPage({});
+    clickRoll();
+    expect(rolls()).toEqual([{ type: "ROLL" }]);
   });
 });
 

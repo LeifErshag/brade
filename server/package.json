@@ -36,9 +36,11 @@
     "jest": "^30.5.2"
   },
   "overrides": {
-    "glob": "^15.0.3",
-    "test-exclude": {
-      "minimatch": "^11.0.13"
+    "jest": {
+      "glob": "^15.0.3",
+      "test-exclude": {
+        "minimatch": "^11.0.13"
+      }
     }
   }
 }

@@ -38,7 +38,7 @@ const { default: usersRouter } = await import("./users.js");
 const { default: matchmakingRouter } = await import("./matchmaking.js");
 const { default: tournamentsRouter } = await import("./tournaments.js");
 const { signAccessToken, signGuestToken, verifyAccessToken } = await import("../auth/tokens.js");
-const { normalizeGuestName, isReservedGuestName, guestNameSkeleton, GUEST_NAME_MAX } =
+const { normalizeGuestName, isReservedGuestName, isVisibleGuestName, guestNameSkeleton, GUEST_NAME_MAX } =
   await import("./guestName.js");
 // The client keeps a copy of the normaliser to check the length before sending.
 const clientGuestName = await import("../../../client/src/guestName.js");
@@ -162,6 +162,126 @@ describe("reserved names are compared after normalising", () => {
     const body = await res.json();
     expect(body.displayName).toBe("Сергей Öberg");
     expect(verifyAccessToken(body.token).display_name).toBe("Сергей Öberg");
+  });
+});
+
+// Issue #280: look-alikes from rarer scripts and symbols, "rn" folded only in
+// the name being checked, and names that show nothing.
+describe("issue #280: look-alikes, rn and invisible names", () => {
+  test.each([
+    ["Lisu", "\uA4DA\uA4F3\uA4DF\uA4D1\uA4F4\uA4D4\uA4F0\uA4E3"],   // ꓚꓳꓟꓑꓴꓔꓰꓣ
+    ["Cherokee", "\u13DFOMPUTER"],                                  // ᏟOMPUTER
+    ["Cherokee small letter", "\uABAFomputer"],                     // ꮯomputer
+    ["Canadian Syllabics", "\u1455omputer"],                        // ᑕomputer
+    ["Coptic", "C\u2C9Fmputer"],                                    // Cⲟmputer
+    ["l with bar for t", "Compu\u019Aer"],                          // Compuƚer
+    ["estimated symbol for e", "Comput\u212Er"],                    // Comput℮r
+    ["brackets for o", "C()mputer"],
+    ["modifier letter", "Computer\u02D0"],                          // Computerː
+    ["Datorn", "Datorn"],
+    ["Datorn in capitals", "DATORN"],
+    ["Datorn with a zero", "Dat0rn"],
+    ["rn for m", "Cornputer"],
+    ["rn for m with a zero", "C0rnputer"],
+    // Review of #285: circles, small-capital gamma, the mill sign, "<>".
+    ["ideographic zero for o", "C\u3007mputer"],                   // C〇mputer
+    ["white circle for o", "C\u25CBmputer"],                       // C○mputer
+    ["large circle for o", "C\u25EFmputer"],                       // C◯mputer
+    ["heavy circle for o", "C\u2B58mputer"],                       // C⭘mputer
+    ["medium white circle for o", "C\u26AAmputer"],                // C⚪mputer
+    ["emoji circle for o", "C\u26AA\uFE0Fmputer"],                 // C⚪️mputer
+    ["black circle for o", "C\u25CFmputer"],                       // C●mputer
+    ["degree sign for o", "C\u00B0mputer"],                        // C°mputer
+    ["small-capital gamma for r", "Dato\u1D26n"],                  // Datoᴦn
+    ["small-capital gamma for r at the end", "Compute\u1D26"],     // Computeᴦ
+    ["mill sign for m", "Co\u20A5puter"],                          // Co₥puter
+    ["angle brackets for o", "C<>mputer"],
+    ["Lisu TSA for F, all-Lisu look-alike", "\uA4DA\uA4F3\uA4DF\uA4D1\uA4F4\uA4D4\uA4F0\uA4E3"],
+    ["Cherokee O with a bar", "C\u13BEmputer"],                    // CᎾmputer
+  ])("rejects %s (%j) as reserved", async (_label, displayName) => {
+    expect(isReservedGuestName(displayName)).toBe(true);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(400);
+    expect((await res.json()).issues[0].message).toBe("Name reserved");
+  });
+
+  test.each([
+    ["Datom", "Datom"],
+    ["Dat0m", "Dat0m"],
+    ["Lisu", "\uA4E1\uA4F2\uA4E2\uA4F4"],                           // ꓡꓲꓢꓴ
+    ["Cherokee", "\u13E3\u13B3\u13A9"],                             // ᏣᎳᎩ
+    ["Canadian Syllabics", "\u14C0\u1426\u1403\u152D\u140D\u140F\u1423"], // ᓀᐦᐃᔭᐍᐏᐣ
+    ["Coptic", "\u2CA0\u2C81\u2CA9\u2C97\u2C9F\u2CA5"],             // Ⲡⲁⲩⲗⲟⲥ
+    ["Polish", "Łukasz"],
+    ["Serbian", "Đorđe"],
+    ["brackets in a name", "Kalle (Anka)"],
+    ["angle brackets in a name", "<Kalle>"],
+    ["Tifinagh", "\u2D5C\u2D30\u2D4E\u2D30\u2D63\u2D49\u2D56\u2D5C"], // ⵜⴰⵎⴰⵣⵉⵖⵜ
+    ["Japanese with a long-vowel mark", "\u30B1\u30FC\u30BF"],     // ケータ
+  ])("allows %s %j", async (_label, displayName) => {
+    expect(isReservedGuestName(displayName)).toBe(false);
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(displayName);
+  });
+
+  const invisible = [
+    ["combining grapheme joiner", "\u034F"],
+    ["variation selector", "\uFE0F"],
+    ["lone accent", "\u0301"],
+    ["Hangul filler and grapheme joiner", "\u115F\u034F"],
+    ["spaced-out marks", " \u0301 \uFE0F "],
+    ["musical null notehead", "\u{1D159}"],
+    ["null notehead with a mark", "\u{1D159}\u0301"],
+    ["ideographic half fill space and a mark", "\u303F\u034F"],
+    ["Egyptian hieroglyph blank and a mark", "\u{13441}\u034F"],
+    ["Hangul filler", "\u3164"],
+  ];
+
+  test.each(invisible)("rejects a name of only a %s", async (_label, displayName) => {
+    expect(isVisibleGuestName(displayName)).toBe(false);
+    expect(clientGuestName.guestNameInvisible(displayName)).toBe(true);
+    expect(clientGuestName.guestNameProblem(displayName)).toEqual({ key: "home.guestNameInvisible" });
+    for (const path of ["/api/guest", "/api/games/guest", "/api/games/ai-guest"]) {
+      const res = await post(path, { matchLength: 1, displayName });
+      expect(res.status).toBe(400);
+      expect((await res.json()).issues[0].message).toBe("Name not visible");
+    }
+  });
+
+  test("a name of only whitespace is still too short, not invisible", async () => {
+    const res = await post("/api/guest", { displayName: " \u3000 " });
+    expect(res.status).toBe(400);
+    expect((await res.json()).issues[0].message).toBe("Name too short");
+  });
+
+  const legitimate = [
+    ["Swedish", "Åsa Öberg"],
+    ["Burmese letter", "\u1000"],                                   // က
+    ["Burmese Kyaw", "ကျော်"],
+    ["Burmese Myo", "မျိုး"],
+    ["Arabic", "\u0645\u062D\u0645\u062F"],                         // محمد
+    ["CJK", "\u738B\u5C0F\u660E"],                                  // 王小明
+    ["Devanagari", "\u0905\u0928\u093F\u0930\u0941\u0926\u094D\u0927"],
+    ["Persian with ZWNJ", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"],
+    ["Devanagari with ZWJ", "\u0915\u094D\u200D\u0937"],
+    ["emoji", "\u{1F916}"],
+  ];
+
+  test.each(legitimate)("still allows a %s name unchanged", async (_label, displayName) => {
+    expect(isVisibleGuestName(displayName)).toBe(true);
+    expect(isReservedGuestName(displayName)).toBe(false);
+    expect(clientGuestName.guestNameProblem(displayName)).toBeNull();
+    const res = await post("/api/guest", { displayName });
+    expect(res.status).toBe(200);
+    expect((await res.json()).displayName).toBe(displayName);
+  });
+
+  test("the client decides visibility like the server", () => {
+    for (const [, name] of [...invisible, ...legitimate, ["blank letter", "\u3164"], ["punctuation", "?"]]) {
+      expect(clientGuestName.normalizeGuestName(name)).toBe(normalizeGuestName(name));
+      expect(clientGuestName.guestNameInvisible(name)).toBe(!isVisibleGuestName(name));
+    }
   });
 });
 
