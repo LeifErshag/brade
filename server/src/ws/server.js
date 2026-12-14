@@ -92,6 +92,12 @@ export async function handleConnection(ws, req) {
     ws.close(4002, "Invalid room"); return;
   }
 
+  // Listen for messages from the start (synchronously, before the first
+  // await): a client may send one as soon as the socket opens, and ws drops
+  // messages nobody listens for. They wait in the inbox until the connection
+  // has registered in the room (issue #288).
+  const inbox = createInbox(ws, roomId, userId);
+
   // Count this connect as in flight (synchronously, before the first await)
   // until it has registered or given up, so a seat release can tell that the
   // same user has another connection on its way in.
@@ -102,8 +108,11 @@ export async function handleConnection(ws, req) {
     // first ROOM_STATE broadcast) runs under the room's lock, so it cannot
     // lose or be overwritten by a concurrent room update, and the state it
     // broadcasts is never older than one another writer already sent.
-    await withRoomLock(roomId, () => connectToRoom(ws, roomId, userId, isGuest, guestDisplayName));
+    await withRoomLock(roomId, () => connectToRoom(ws, roomId, userId, isGuest, guestDisplayName, inbox));
   } finally {
+    // A connect that did not register (it threw, the room was not found, or
+    // the socket closed meanwhile) drops what the client sent early.
+    inbox.drop();
     const n = inFlightConnections.get(flightKey) - 1;
     if (n > 0) inFlightConnections.set(flightKey, n);
     else inFlightConnections.delete(flightKey);
@@ -130,9 +139,10 @@ export async function handleConnection(ws, req) {
 }
 
 // Runs under the room's lock (see handleConnection). It must not take that
-// lock again: triggerAiTurn below is fire-and-forget, so it only queues, and
-// releasePendingSeat runs inside this same locked section.
-async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
+// lock again: triggerAiTurn and the messages inbox.ready() hands on below are
+// fire-and-forget, so they only queue, and releasePendingSeat runs inside
+// this same locked section.
+async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName, inbox) {
   const redis = getRedis();
   const rawRoom = await redis.get(keys.room(roomId));
   if (!rawRoom) {
@@ -227,19 +237,11 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
     triggerAiTurn(roomId).catch(err => log.error("AI first-turn error", { roomId, err }));
   }
 
-  ws.on("message", async (data) => {
-    let msg;
-    try { msg = JSON.parse(data); } catch { return; }
-    // A handler exception must never escape: an unhandled rejection here
-    // would kill the process and drop every live game.
-    try {
-      await handleMessage({ msg, userId, roomId, ws });
-    } catch (err) {
-      // type is client input: keep it short.
-      log.error("WS handler error", { roomId, userId, type: String(msg?.type).slice(0, 32), err });
-      send(ws, { type: "ERROR", message: "Server error" });
-    }
-  });
+  // Handle the messages the client sent while it was connecting, in order,
+  // and every later one as it arrives. Each only queues on the room's lock
+  // behind this section (fire-and-forget, see the DEADLOCK RULE), so the
+  // client gets the ROOM_STATE above before any answer to them.
+  inbox.ready();
 
   ws.on("close", async (code) => {
     log.info("WS disconnected", { roomId, userId, code });
@@ -291,6 +293,75 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName) {
   });
 
   ws.on("error", (err) => log.error("WS error", { roomId, userId, err }));
+}
+
+// ── Messages ──────────────────────────────────────────────────────────────────
+
+// How much a client may send before its connection has registered in the
+// room (issue #288). A real client sends at most a message or two (ROLL,
+// REMATCH) in that time; anything beyond the cap is dropped, so a client
+// cannot make the queue grow without limit while a connect is waiting.
+export const MAX_EARLY_MESSAGES = 20;
+export const MAX_EARLY_BYTES    = 64 * 1024;
+
+// Attaches the socket's message listener and holds the messages that arrive
+// before ready() in arrival order. ready() hands them, then every later
+// message, to handleMessage. drop() forgets them and removes the listener,
+// unless ready() was called first; then it does nothing.
+function createInbox(ws, roomId, userId) {
+  let queue = [];      // null once ready or dropped
+  let queuedBytes = 0;
+  let isReady = false;
+  let overflowLogged = false;
+
+  const onMessage = (data) => {
+    if (isReady) { dispatchMessage(ws, roomId, userId, data); return; }
+    if (!queue) return;
+    const size = typeof data === "string" ? Buffer.byteLength(data) : (data?.byteLength ?? 0);
+    if (queue.length >= MAX_EARLY_MESSAGES || queuedBytes + size > MAX_EARLY_BYTES) {
+      if (!overflowLogged) {
+        overflowLogged = true;
+        log.warn("WS early message dropped: queue full", { roomId, userId, queued: queue.length });
+      }
+      return;
+    }
+    queue.push(data);
+    queuedBytes += size;
+  };
+  ws.on("message", onMessage);
+
+  return {
+    ready() {
+      if (isReady || !queue) return;
+      isReady = true;
+      const early = queue;
+      queue = null;
+      for (const data of early) dispatchMessage(ws, roomId, userId, data);
+    },
+    drop() {
+      if (isReady || !queue) return;
+      if (queue.length > 0) log.info("WS early messages dropped", { roomId, userId, count: queue.length });
+      queue = null;
+      ws.off("message", onMessage);
+    },
+  };
+}
+
+// Parses one client message and hands it to handleMessage. handleMessage
+// queues on the room's lock before its first await, so messages from one
+// socket are handled in the order they are dispatched. Never rejects.
+async function dispatchMessage(ws, roomId, userId, data) {
+  let msg;
+  try { msg = JSON.parse(data); } catch { return; }
+  // A handler exception must never escape: an unhandled rejection here
+  // would kill the process and drop every live game.
+  try {
+    await handleMessage({ msg, userId, roomId, ws });
+  } catch (err) {
+    // type is client input: keep it short.
+    log.error("WS handler error", { roomId, userId, type: String(msg?.type).slice(0, 32), err });
+    send(ws, { type: "ERROR", message: "Server error" });
+  }
 }
 
 // Give back a black seat auto-assigned to a user none of whose connections

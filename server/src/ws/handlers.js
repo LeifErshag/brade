@@ -191,6 +191,20 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       if (room.status !== "playing") break;
       if (!color) { ws && send(ws, { type: "ERROR", message: "Not a player" }); break; }
       const gs = room.gameState;
+      // A client sends the rollCount it saw when the player clicked Roll
+      // (issue #288). If the count has moved on since, that chance to roll
+      // is gone: most likely this is a second ROLL for a roll already made
+      // (e.g. one sent from the old socket around a reconnect). Ignore it
+      // without an error toast, and send the sender the current state so it
+      // catches up. A ROLL without a (whole-number) rollCount, from an older
+      // client, is handled as before.
+      if (Number.isInteger(msg.rollCount) && msg.rollCount !== (gs.rollCount ?? 0)) {
+        log.info("Stale ROLL ignored", {
+          roomId, userId, rollCount: msg.rollCount, current: gs.rollCount ?? 0,
+        });
+        ws && sendState(ws, roomId, room);
+        break;
+      }
       if (gs.phase !== "rolling") { ws && send(ws, { type: "ERROR", message: "Not rolling phase" }); break; }
       if (gs.turn !== color)      { ws && send(ws, { type: "ERROR", message: "Not your turn" }); break; }
 
@@ -854,6 +868,16 @@ async function loadRoom(redis, roomId) {
 
 async function saveRoom(redis, roomId, room) {
   await redis.set(keys.room(roomId), JSON.stringify(room), "EX", TTL.room);
+}
+
+// The ROOM_STATE broadcastState would send, to one socket only. Built here
+// rather than imported from server.js so the tests that replace server.js
+// with a fake need not provide it.
+function sendState(ws, roomId, room) {
+  const playerIds = [room.players.white, room.players.black].filter(Boolean);
+  const spectatorCount = [...(rooms.get(roomId) ?? [])]
+    .filter(c => !playerIds.includes(c.userId)).length;
+  send(ws, { type: "ROOM_STATE", room, spectatorCount });
 }
 
 /**

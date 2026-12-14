@@ -263,24 +263,27 @@ export default function Board({
   // #281). The guard clears as soon as the key changes. It also clears when
   // onRoll reports that the send failed (returns false), so a click while
   // disconnected can be retried and shows the "not connected" toast each
-  // time.
+  // time. onRoll gets the rollCount on screen, which Game sends with ROLL:
+  // the server ignores a ROLL whose chance has already been used, so a
+  // second ROLL that does get through (e.g. around a reconnect) shows no
+  // error (issue #288).
   const wrapRef = useRef(null);
   const rollSentFor = useRef(null);
   const rollKey = `${gs.turn}|${gs.phase}|${gameNum ?? ""}|${gs.rollCount ?? 0}|${rollEpoch}`;
   // The latest props tryRoll needs, written after commit rather than during
   // render so a discarded render can't leave them stale. A layout effect runs
   // before the browser can dispatch another event to the new UI.
-  const rollState = useRef({ allowed: false, key: null, onRoll: null });
+  const rollState = useRef({ allowed: false, key: null, onRoll: null, rollCount: undefined });
   useLayoutEffect(() => {
     if (rollSentFor.current !== rollKey) rollSentFor.current = null;
-    rollState.current = { allowed: !readOnly && canRoll, key: rollKey, onRoll };
+    rollState.current = { allowed: !readOnly && canRoll, key: rollKey, onRoll, rollCount: gs.rollCount };
   });
   // Stable identity, so the keydown listener below is attached only once.
   const tryRoll = useRef(() => {
-    const { allowed, key, onRoll: roll } = rollState.current;
+    const { allowed, key, onRoll: roll, rollCount } = rollState.current;
     if (!allowed || rollSentFor.current === key) return false;
     rollSentFor.current = key;
-    if (roll() === false) rollSentFor.current = null;
+    if (roll(rollCount) === false) rollSentFor.current = null;
     return true;
   }).current;
   useEffect(() => {
