@@ -286,59 +286,68 @@ describe("with a real ws server and clients", () => {
   // have arrived. With a short real interval instead, a pong delayed past the
   // next sweep on a loaded machine got the answering client terminated too
   // (issue #289).
-  test("a client that does not answer pings is terminated; one that does stays", async () => {
-    jest.useRealTimers();
-    const setSpy = jest.spyOn(global, "setInterval");
-    const wss = new WebSocketServer({ port: 0 });
-    const clients = [];
-    let stop = null;
-    try {
-      await once(wss, "listening");
-      const serverSockets = [];
-      wss.on("connection", (ws) => serverSockets.push(ws));
-      // An interval that never comes due in the test: the sweep is called directly.
-      stop = startHeartbeat(wss, { intervalMs: 60 * 60_000 });
-      const sweep = setSpy.mock.calls.at(-1)[0];
-      const url = `ws://127.0.0.1:${wss.address().port}`;
 
-      const open = async (opts) => {
-        const c = new WebSocket(url, opts);
-        clients.push(c);
-        await once(c, "open");
-        return c;
-      };
-      const alive  = await open();
-      const silent = await open({ autoPong: false });
-      // The server emits "connection" before the client sees the upgrade.
-      expect(serverSockets).toHaveLength(2);
-      const [serverAlive, serverSilent] = serverSockets;
-      const terminateAlive  = jest.spyOn(serverAlive, "terminate");
-      const terminateSilent = jest.spyOn(serverSilent, "terminate");
-
-      // First sweep: both are pinged; only one answers.
-      const alivePong  = once(serverAlive, "pong");
-      const silentPing = once(silent, "ping");
-      sweep();
-      await Promise.all([alivePong, silentPing]);
-
-      // Second sweep: the silent one is terminated, the other pinged again.
-      const silentClose = once(silent, "close");
-      const alivePong2  = once(serverAlive, "pong");
-      sweep();
-      expect(terminateSilent).toHaveBeenCalledTimes(1);
-      expect(terminateAlive).not.toHaveBeenCalled();
-      const [code] = await silentClose;
-      expect(code).toBe(1006); // terminated, no close frame
-      await alivePong2;
-      expect(alive.readyState).toBe(WebSocket.OPEN);
-      expect(serverAlive.readyState).toBe(WebSocket.OPEN);
-    } finally {
-      // Also after a failed assertion: an open socket or server would keep
-      // Jest from exiting instead of letting the run fail.
-      stop?.();
-      for (const c of clients) c.terminate();
+  // What the test opened, closed in afterEach rather than in a finally block:
+  // Jest runs afterEach after a test that timed out, but a timed-out test's
+  // body stays suspended at its await, so its finally block never runs. An
+  // open socket or server would then keep Jest from exiting (#294).
+  let wss = null;
+  let stop = null;
+  let clients = [];
+  afterEach(async () => {
+    stop?.();
+    for (const c of clients) c.terminate();
+    if (wss) {
       for (const ws of wss.clients) ws.terminate();
       await new Promise((resolve) => wss.close(resolve));
     }
+    wss = null;
+    stop = null;
+    clients = [];
+  });
+
+  test("a client that does not answer pings is terminated; one that does stays", async () => {
+    jest.useRealTimers();
+    const setSpy = jest.spyOn(global, "setInterval");
+    wss = new WebSocketServer({ port: 0 });
+    await once(wss, "listening");
+    const serverSockets = [];
+    wss.on("connection", (ws) => serverSockets.push(ws));
+    // An interval that never comes due in the test: the sweep is called directly.
+    stop = startHeartbeat(wss, { intervalMs: 60 * 60_000 });
+    const sweep = setSpy.mock.calls.at(-1)[0];
+    const url = `ws://127.0.0.1:${wss.address().port}`;
+
+    const open = async (opts) => {
+      const c = new WebSocket(url, opts);
+      clients.push(c);
+      await once(c, "open");
+      return c;
+    };
+    const alive  = await open();
+    const silent = await open({ autoPong: false });
+    // The server emits "connection" before the client sees the upgrade.
+    expect(serverSockets).toHaveLength(2);
+    const [serverAlive, serverSilent] = serverSockets;
+    const terminateAlive  = jest.spyOn(serverAlive, "terminate");
+    const terminateSilent = jest.spyOn(serverSilent, "terminate");
+
+    // First sweep: both are pinged; only one answers.
+    const alivePong  = once(serverAlive, "pong");
+    const silentPing = once(silent, "ping");
+    sweep();
+    await Promise.all([alivePong, silentPing]);
+
+    // Second sweep: the silent one is terminated, the other pinged again.
+    const silentClose = once(silent, "close");
+    const alivePong2  = once(serverAlive, "pong");
+    sweep();
+    expect(terminateSilent).toHaveBeenCalledTimes(1);
+    expect(terminateAlive).not.toHaveBeenCalled();
+    const [code] = await silentClose;
+    expect(code).toBe(1006); // terminated, no close frame
+    await alivePong2;
+    expect(alive.readyState).toBe(WebSocket.OPEN);
+    expect(serverAlive.readyState).toBe(WebSocket.OPEN);
   });
 });
