@@ -10,7 +10,8 @@ import { STORAGE_KEY } from "../src/i18n/core.js";
 import en from "../src/i18n/en.js";
 import Game from "../src/pages/Game.jsx";
 
-const OLD_ROOM = "OLDROOM1";
+// Hoisted with the vi.mock calls below, which run before the imports.
+const { OLD_ROOM } = vi.hoisted(() => ({ OLD_ROOM: "OLDROOM1" }));
 const NEW_ROOM = "NEWROOM2";
 const ME       = "user-me";
 const OPPONENT = "user-them";
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("react-router", async (importOriginal) => ({
   ...(await importOriginal()),
   useNavigate: () => mocks.navigate,
-  useParams:   () => ({ roomId: "OLDROOM1" }),
+  useParams:   () => ({ roomId: OLD_ROOM }),
 }));
 vi.mock("../src/AuthContext.jsx", () => ({ useAuth: () => mocks.auth }));
 vi.mock("../src/remoteLog.js", async (importOriginal) => ({
@@ -298,6 +299,9 @@ describe("waiting for the answer to REMATCH (\"Starting a new game\")", () => {
     waiting();
     socket().receive({ type: "ERROR", message: "Game record not found" });
     expectSentOnceTo(NEW_ROOM);
+    // The error moves requestEpoch on, which re-runs the forwarding effect:
+    // it must not ask a second time.
+    expect(rematchRequests()).toHaveLength(1);
     expect(sessionStorage.getItem(`guest_token_${NEW_ROOM}`)).toBe("old-guest-token");
   });
 
