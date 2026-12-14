@@ -40,6 +40,7 @@ const {
 } = await import("./server.js");
 const { handleMessage } = await import("./handlers.js");
 const { query } = await import("../db/postgres.js");
+const { pendingRoomLockCount } = await import("./roomLock.js");
 const { signAccessToken, signGuestToken } = await import("../auth/tokens.js");
 
 const ROOMS = ["CONN0001", "CONN0002", "CONN0003", "CONN0004", "CONN0005"];
@@ -59,6 +60,28 @@ let warnSpy;
 const lines = (spy, text) => spy.mock.calls.map(([line]) => String(line)).filter((line) => line.includes(text));
 const refusals = () => lines(warnSpy, "WS rejected: too many");
 
+// The room read a connect awaits, resolved by the test (returns resolve).
+// The connect holds the room's lock while it waits, so afterEach also
+// resolves every such read: a test that fails or times out before resolving
+// its own would otherwise leave the lock held, and the next test's connect
+// to that room would queue behind it and time out too.
+let pendingReads = [];
+function deferredRoomRead() {
+  let resolve;
+  const read = new Promise((res) => { resolve = res; });
+  redisGet.mockImplementationOnce(() => read);
+  pendingReads.push(resolve);
+  return resolve;
+}
+
+// The fake-socket tests' handleConnection promises, so afterEach can wait
+// for them (the real-socket tests' connects are started by the ws server).
+let connects = [];
+function track(connecting) {
+  connects.push(connecting);
+  return connecting;
+}
+
 beforeEach(() => {
   redisGet.mockReset();
   redisGet.mockImplementation(async (key) => roomState(key.slice("room:".length)));
@@ -72,7 +95,22 @@ beforeEach(() => {
   jest.spyOn(console, "error").mockImplementation(() => {});
   warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
 });
-afterEach(() => jest.restoreAllMocks());
+// Runs after the "with real sockets" afterEach, which closes the server.
+afterEach(async () => {
+  // A read already resolved by its test is not changed by this; one still
+  // pending is answered with "room not found", which ends its connect.
+  for (const resolve of pendingReads) resolve(null);
+  pendingReads = [];
+  await Promise.allSettled(connects);
+  connects = [];
+  // A real socket's connect may still be on its way to releasing the lock.
+  for (let i = 0; i < 200 && pendingRoomLockCount() > 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  jest.restoreAllMocks();
+  // A lock still held after waiting about a second is a failure.
+  expect(pendingRoomLockCount()).toBe(0);
+});
 
 describe("with fake sockets", () => {
   // The test's clock: Date.now() returns `now`, moved on by advance(ms).
@@ -104,7 +142,7 @@ describe("with fake sockets", () => {
 
   async function connect(userId = WHITE, roomId = ROOMS[0], token = tokenOf(userId)) {
     const ws = fakeWs();
-    await handleConnection(ws, req(token, roomId));
+    await track(handleConnection(ws, req(token, roomId)));
     return ws;
   }
   const refused = (ws) => ws.close.mock.calls.some(([code]) => code === 1008);
@@ -160,7 +198,7 @@ describe("with fake sockets", () => {
       const queries = query.mock.calls.length;
 
       const ws = fakeWs();
-      const connecting = handleConnection(ws, req(tokenOf(WHITE), ROOMS[1]));
+      const connecting = track(handleConnection(ws, req(tokenOf(WHITE), ROOMS[1])));
       // Refused synchronously: nothing queued for the room, no inbox.
       expect(ws.close).toHaveBeenCalledWith(1008, "Too many connections");
       expect(redisGet).toHaveBeenCalledTimes(reads);
@@ -231,12 +269,12 @@ describe("with fake sockets", () => {
     expect(openConnectionCount(WHITE)).toBe(0);
 
     // Closed by the client while its connect waits on the room read.
-    let resolveRead;
-    redisGet.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+    const reads = redisGet.mock.calls.length;
+    const resolveRead = deferredRoomRead();
     ws = fakeWs();
-    const connecting = handleConnection(ws, req(tokenOf(WHITE), ROOMS[0]));
+    const connecting = track(handleConnection(ws, req(tokenOf(WHITE), ROOMS[0])));
     expect(openConnectionCount(WHITE)).toBe(1);
-    while (!resolveRead) await new Promise((resolve) => setImmediate(resolve));
+    while (redisGet.mock.calls.length === reads) await new Promise((resolve) => setImmediate(resolve));
     closed(ws, 1001);
     expect(openConnectionCount(WHITE)).toBe(0);
     resolveRead(roomState(ROOMS[0]));
@@ -248,7 +286,7 @@ describe("with fake sockets", () => {
     // socket with 1011.
     redisGet.mockRejectedValueOnce(new Error("Redis down"));
     ws = fakeWs();
-    await expect(handleConnection(ws, req(tokenOf(WHITE), ROOMS[0]))).rejects.toThrow("Redis down");
+    await expect(track(handleConnection(ws, req(tokenOf(WHITE), ROOMS[0])))).rejects.toThrow("Redis down");
     closed(ws, 1011);
     expect(openConnectionCount(WHITE)).toBe(0);
 
@@ -375,11 +413,13 @@ describe("with real sockets", () => {
     port = httpServer.address().port;
   });
 
-  // In afterEach, so it runs even after a test times out.
+  // In afterEach, so it runs even after a test times out. A room read the
+  // test held back is answered by the top-level afterEach, which runs next.
   afterEach(async () => {
     for (const c of clients) c.terminate();
     for (const ws of wss.clients) ws.terminate();
     await new Promise((resolve) => wss.close(resolve));
+    httpServer.closeAllConnections(); // also sockets still in the handshake
     await new Promise((resolve) => httpServer.close(resolve));
   });
 
@@ -442,11 +482,11 @@ describe("with real sockets", () => {
     expect((await open().closed).code).toBe(1011);
 
     // Closed by the client while its connect waits on the room read.
-    let resolveRead;
-    redisGet.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+    const reads = redisGet.mock.calls.length;
+    const resolveRead = deferredRoomRead();
     const waiting = open();
     await waiting.opened;
-    await until(() => resolveRead !== undefined);
+    await until(() => redisGet.mock.calls.length > reads);
     waiting.client.close(1001);
     await until(() => openConnectionCount(WHITE) === 0);
     resolveRead(roomState(ROOMS[0]));
