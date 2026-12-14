@@ -112,16 +112,21 @@ afterEach(() => {
 });
 
 test("server start is logged", () => {
+  // Counted relative to the timers already pending, so the test does not
+  // depend on what else (another module, an earlier test) has scheduled.
+  const before = jest.getTimerCount();
+
   // A fake HTTP server: no port is opened.
   const wss = initWebSocketServer(new EventEmitter());
   expect(info("WebSocket server initialised")).toHaveLength(1);
 
-  // Closing the server (its "close" event comes on the next tick) stops the
-  // heartbeat interval, so the test leaves no timer behind.
-  expect(jest.getTimerCount()).toBe(1);
+  // Starting the server adds the heartbeat interval; closing it (its "close"
+  // event comes on the next tick) stops that interval again, so the test
+  // leaves no timer of its own behind.
+  expect(jest.getTimerCount()).toBe(before + 1);
   wss.close();
   jest.runAllTicks();
-  expect(jest.getTimerCount()).toBe(0);
+  expect(jest.getTimerCount()).toBe(before);
 });
 
 test("connect, game start and disconnect are logged with the room and user", async () => {
