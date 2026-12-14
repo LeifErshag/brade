@@ -4,10 +4,10 @@
 // can be opened, else a msg() descriptor ({ key } or { server }). The invite
 // screen asks it only about a 404 or 400; other failures don't stop it.
 //
-// A 403 (a signed-in player who is not in a game that has already started;
-// signed out, the lookup never refuses an existing room) is not an error to
-// report: the start page offers to watch that game instead, so it handles
-// that status itself before asking here.
+// A 403 (a signed-in player who is not in a game that has already started or
+// ended; signed out, the lookup never refuses an existing room) is not an
+// error to report: the start page offers to watch that game instead, so it
+// handles that status itself before asking here.
 export async function roomLookupError(res) {
   if (res.ok) return null;
   if (res.status === 404) return { key: "home.roomNotFound" };

@@ -181,7 +181,7 @@ export default {
     roomCodePlaceholder: "ROOM CODE",
     roomCodeFormat: "Room codes are 8 characters (A–Z, 0–9)",
     roomNotFound: "Room not found",
-    watchOffer: "That game has already started, and you’re not playing in it. You can watch it instead.",
+    watchOffer: "You’re not playing in that game, and it can no longer be joined. You can watch it instead.",
     watchButton: "Watch",
     footer: "The rules come from {org}.",
     footerLink: "Read the official rules ↗",
