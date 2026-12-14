@@ -1,8 +1,9 @@
 // useSocket's reconnect backoff after the server closes the socket with 1008
-// (policy violation: too many messages, issue #292). The socket had opened,
-// which resets the normal backoff, so without more a client that floods on
-// every connect would reconnect about every second. Each 1008 in a row
-// doubles a minimum wait instead; a close for another reason resets it.
+// (policy violation: too many messages) or 1009 (message too big), issue
+// #292. The socket had opened, which resets the normal backoff, so without
+// more a client that does it again on every connect would reconnect about
+// every second. Each such close in a row doubles a minimum wait instead; a
+// close for another reason resets it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { FakeWebSocket, socket } from "./fakeWebSocket.js";
@@ -39,13 +40,13 @@ function waitForNextSocket() {
   return Infinity;
 }
 
-describe("useSocket after a 1008 close", () => {
-  it("waits 2 s, then twice as long after each 1008 in a row, up to 30 s", () => {
+describe("useSocket after a 1008 or 1009 close", () => {
+  it("waits 2 s, then twice as long after each such close in a row, up to 30 s", () => {
     mount();
     const waits = [];
     for (let i = 0; i < 6; i++) {
       socket().open();
-      socket().drop(1008);
+      socket().drop(i % 2 === 0 ? 1008 : 1009);
       waits.push(waitForNextSocket());
     }
     // Base wait (2 s, 4 s, …, capped at 30 s) plus up to 25 % jitter.
@@ -56,11 +57,13 @@ describe("useSocket after a 1008 close", () => {
     });
   });
 
-  it("keeps reconnecting (1008 is not terminal)", () => {
+  it.each([1008, 1009])("keeps reconnecting after %i (not terminal), but not within 2 s", (code) => {
     mount();
     socket().open();
-    socket().drop(1008);
-    expect(waitForNextSocket()).toBeLessThan(Infinity);
+    socket().drop(code);
+    const wait = waitForNextSocket();
+    expect(wait).toBeGreaterThanOrEqual(2000);
+    expect(wait).toBeLessThan(Infinity);
   });
 
   it("is forgotten after a close for another reason", () => {

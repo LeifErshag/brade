@@ -11,14 +11,15 @@ const MAX_DELAY  = 30000;
 // Retrying these just loops forever, so we surface the failure instead.
 const TERMINAL_CODES = new Set([4001, 4002, 4003]); // bad token / bad room / room not found
 
-// 1008 (policy violation): the server closed the socket because it sent too
-// many messages (issue #292). That should never happen in normal play, so it
-// is not terminal: giving up would forfeit a game over a client bug. But the
-// socket did open, which resets the normal backoff, so a client that floods
-// again on every reconnect would come back every second. Each 1008 in a row
-// doubles a separate minimum wait instead (2s, 4s, 8s, 16s, then 30s), which
-// only a close for another reason resets.
-const POLICY_VIOLATION = 1008;
+// 1008 (policy violation: too many messages) and 1009 (message too big):
+// the server closed the socket over what this client sent (issue #292). That
+// should never happen in normal play, so it is not terminal: giving up would
+// forfeit a game over a client bug. But the socket did open, which resets the
+// normal backoff, so a client that does it again on every reconnect would
+// come back every second. Each such close in a row doubles a separate minimum
+// wait instead (2s, 4s, 8s, 16s, then 30s), which only a close for another
+// reason resets.
+const POLICY_CODES = new Set([1008, 1009]);
 
 export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconnecting }) {
   const ws          = useRef(null);
@@ -34,7 +35,7 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
   const attempts       = useRef(0);
   const reconnectTimer = useRef(null);
   const connectedAt    = useRef(null);
-  const policyCloses   = useRef(0); // 1008 closes in a row, see POLICY_VIOLATION
+  const policyCloses   = useRef(0); // 1008/1009 closes in a row, see POLICY_CODES
 
   const send = useCallback((msg) => {
     if (ws.current?.readyState === WebSocket.OPEN) {
@@ -116,7 +117,7 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
           clientLog.error("[ws] giving up — server rejected the connection", { code: e.code, reason: e.reason || null });
           return;
         }
-        policyCloses.current = e.code === POLICY_VIOLATION ? policyCloses.current + 1 : 0;
+        policyCloses.current = POLICY_CODES.has(e.code) ? policyCloses.current + 1 : 0;
         scheduleReconnect();
       };
     }

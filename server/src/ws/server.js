@@ -34,8 +34,15 @@ export function pendingSeatReleaseCount() {
   return pendingSeatReleases.size;
 }
 
+// The largest message a client may send, in bytes (issue #292). A real
+// client's largest is INVITE_PLAYER with a user id, under 100 bytes (MOVE,
+// ROLL with rollCount and the rest are smaller), so this leaves ample
+// headroom. ws's default is 100 MiB. ws closes a socket that sends more
+// with 1009 (message too big) without handing the message on.
+export const WS_MAX_PAYLOAD = 16 * 1024;
+
 export function initWebSocketServer(httpServer) {
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+  const wss = new WebSocketServer({ server: httpServer, path: "/ws", maxPayload: WS_MAX_PAYLOAD });
 
   wss.on("connection", (ws, req) => {
     // The connection handler is async: an error escaping it (e.g. Redis or
@@ -62,19 +69,29 @@ function logHeartbeatTimeout(ws) {
 }
 
 export async function handleConnection(ws, req) {
+  // First, before anything can throw or return: ws emits "error" when the
+  // client breaks the protocol, e.g. a message over WS_MAX_PAYLOAD (ws then
+  // closes the socket itself, with 1009). An "error" event with no listener
+  // throws and would take the process down, also for a socket that is still
+  // connecting or was rejected. The client is at fault, so this is a warning.
+  // ids gets the room and user once they are known to be valid.
+  const ids = {};
+  ws.on("error", (err) => log.warn("WS error", { ...ids, code: err?.code, reason: err?.message }));
+
   const url    = new URL(req.url, "http://localhost");
   const token  = url.searchParams.get("token");
   const roomId = url.searchParams.get("room");
+  let userId, isGuest = false, guestDisplayName = "Guest";
 
   if (!token || !roomId) {
     log.warn("WS rejected: missing token or room", { roomId: roomId?.slice(0, 16) });
     ws.close(4001, "Missing token or room"); return;
   }
 
-  let userId, isGuest = false, guestDisplayName = "Guest";
   try {
     const payload = verifyAccessToken(token);
     userId = payload.sub;
+    ids.userId = userId;
     if (payload.isGuest === true) {
       isGuest = true;
       guestDisplayName = payload.display_name ?? "Guest";
@@ -91,6 +108,7 @@ export async function handleConnection(ws, req) {
     log.warn("WS rejected: invalid room", { userId, roomId: roomId.slice(0, 16) });
     ws.close(4002, "Invalid room"); return;
   }
+  ids.roomId = roomId;
 
   // Listen for messages from the start (synchronously, before the first
   // await): a client may send one as soon as the socket opens, and ws drops
@@ -291,8 +309,6 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName, inbo
     log.info("Disconnect forfeit scheduled", { roomId, userId, color: dc });
     scheduleDisconnectForfeit(roomId, dc, userId, DISCONNECT_FORFEIT_MS - (Date.now() - droppedAt));
   });
-
-  ws.on("error", (err) => log.error("WS error", { roomId, userId, err }));
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
