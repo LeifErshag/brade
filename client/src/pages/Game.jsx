@@ -10,7 +10,7 @@ import LanguageToggle, { LanguageBar } from "../components/LanguageToggle.jsx";
 import { useI18n } from "../i18n/I18nContext.jsx";
 import { clearLogContext, setLogContext } from "../remoteLog.js";
 import ReportProblem from "../components/ReportProblem.jsx";
-import { GUEST_NAME_MAX, guestNameError, guestNameTooLong, loadGuestName, saveGuestName } from "../guestName.js";
+import { GUEST_NAME_MAX, guestNameError, guestNameProblem, loadGuestName, saveGuestName } from "../guestName.js";
 import { roomLookupError } from "../roomLookup.js";
 
 const API = import.meta.env.VITE_API_URL ?? "";
@@ -327,8 +327,9 @@ export default function Game() {
   async function handleJoinAsGuest() {
     const displayName = guestName.trim();
     if (!displayName) return;
-    if (guestNameTooLong(displayName)) {
-      setGuestJoinError({ key: "home.guestNameTooLong", params: { max: GUEST_NAME_MAX } });
+    const nameProblem = guestNameProblem(displayName);
+    if (nameProblem) {
+      setGuestJoinError(nameProblem);
       return;
     }
     setGuestJoining(true);

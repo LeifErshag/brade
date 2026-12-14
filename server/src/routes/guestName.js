@@ -49,21 +49,25 @@ export function normalizeGuestName(name) {
 }
 
 // Letters from other scripts (and small capitals) that look like Latin ones.
-// Not a full confusables table: enough to stop the obvious look-alikes of the
-// reserved names below. Applied before lower-casing, because e.g. Greek "Μ"
-// looks like "M" but its lower-case "μ" looks like "u".
+// Not the full Unicode confusables table, but whole classes of look-alikes:
+// Cyrillic, Greek, Armenian and Coptic letters, the Lisu alphabet (made from
+// Latin capitals), Cherokee and Canadian Syllabics letters shaped like Latin
+// ones, Latin letters with a stroke or hook that NFD does not take apart, and
+// symbols drawn like letters. Applied before lower-casing, because e.g. Greek
+// "Μ" looks like "M" but its lower-case "μ" looks like "u".
 const CONFUSABLES = {
   // Cyrillic
   "А": "A", "а": "a", "В": "B", "в": "b", "С": "C", "с": "c", "Е": "E", "е": "e",
   "Н": "H", "н": "h", "І": "I", "і": "i", "Ј": "J", "ј": "j", "К": "K", "к": "k",
   "М": "M", "м": "m", "О": "O", "о": "o", "Р": "P", "р": "p", "Ѕ": "S", "ѕ": "s",
   "Т": "T", "т": "t", "Х": "X", "х": "x", "У": "Y", "у": "y", "г": "r", "п": "n",
-  "ԁ": "d", "Ԁ": "D", "ҽ": "e", "ɡ": "g",
+  "ԁ": "d", "Ԁ": "D", "ҽ": "e", "ɡ": "g", "һ": "h", "Һ": "H", "ӏ": "l", "Ӏ": "l",
+  "ԛ": "q", "ԝ": "w", "Ԝ": "W", "ү": "y", "Ү": "Y", "ѵ": "v", "Ѵ": "V",
   // Greek
   "Α": "A", "α": "a", "Β": "B", "Ε": "E", "Η": "H", "Ι": "I", "ι": "i", "Κ": "K",
   "κ": "k", "Μ": "M", "μ": "u", "Ν": "N", "ν": "v", "Ο": "O", "ο": "o", "Ρ": "P",
   "ρ": "p", "Τ": "T", "τ": "t", "Υ": "Y", "υ": "u", "Χ": "X", "χ": "x", "Ζ": "Z",
-  "ϲ": "c", "Ϲ": "C",
+  "ϲ": "c", "Ϲ": "C", "ϳ": "j",
   // Armenian
   "օ": "o", "ս": "u", "ո": "n", "ց": "g", "հ": "h",
   // Latin small capitals and other look-alikes
@@ -74,33 +78,72 @@ const CONFUSABLES = {
   // Digits and symbols used as letters
   "0": "o", "1": "l", "3": "e", "|": "l", "$": "s", "@": "a",
 };
+// More look-alikes, written as "<look-alike><Latin letter>" pairs.
+const LOOKALIKE_PAIRS = [
+  // Lisu
+  "ꓮA ꓐB ꓚC ꓓD ꓰE ꓩF ꓖG ꓧH ꓲI ꓙJ ꓗK ꓡL ꓟM ꓠN ꓳO ꓑP ꓣR ꓢS ꓔT ꓴU ꓦV ꓪW ꓫX ꓬY ꓜZ",
+  // Cherokee (the lower-case forms are added below)
+  "ᎪA ᏴB ᏟC ᎠD ᎬE ᏀG ᎻH ᎥI ᎫJ ᏦK ᏞL ᎷM ᏢP ᎡR ᏒR ᏚS ᏕS ᎢT ᏙV ᎳW ᏔW ᏃZ",
+  // Canadian Syllabics
+  "ᗅA ᗷB ᑕC ᗞD ᗴE ᖴF ᕼH ᒍJ ᒪL ᗰM ᑎn ᑭP ᖇR ᔕS ᑌU ᐯV ᗯW ᘔZ ᑲb ᑯd",
+  // Coptic
+  "ⲀA ⲁa ⲂB ⲃb ⲈE ⲉe ⲎH ⲏh ⲒI ⲓi ⲔK ⲕk ⲘM ⲙm ⲚN ⲛn ⲞO ⲟo ⲢP ⲣp ⲤC ⲥc " +
+  "ⲦT ⲧt ⲨY ⲩy ⲬX ⲭx ⲌZ ⲍz ⲅr",
+  // Latin letters with a stroke, bar or hook (no decomposition); "ƚ" reads as "t"
+  "ƀb Ƀb ƈc Ƈc ȼc Ȼc ɗd Ɗd đd Đd ɖd Ɖd Ðd ɇe Ɇe ƒf Ƒf ǥg Ǥg ɠg Ɠg ħh Ħh ɦh " +
+  "ɨi Ɨi ɉj Ɉj ƙk Ƙk łl Łl Ƚl ƚt ɱm Ɱm ɲn Ɲn ɳn ƞn ƥp Ƥp ɋq ɍr Ɍr ɽr ʂs ŧt " +
+  "Ŧt ƭt Ƭt ʈt Ʈt ʉu Ʉu ʋv Ʋv ƴy Ƴy ɏy Ɏy ƶz Ƶz ȥz Ȥz ʐz",
+  // Symbols drawn like letters
+  "℮e €e ©c ¢c ®r",
+];
+for (const [lookalike, latin] of LOOKALIKE_PAIRS.join(" ").split(" ").map(p => [...p])) {
+  CONFUSABLES[lookalike] = latin;
+  // Cherokee small letters are drawn like small capitals of the same letters.
+  if (/\p{Script=Cherokee}/u.test(lookalike)) CONFUSABLES[lookalike.toLowerCase()] = latin;
+}
 const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join("").replace(/[\]\\^$|-]/g, "\\$&")}]`, "gu");
+// An empty pair of brackets, "()" or "[]", reads as "o".
+const EMPTY_BRACKETS = /\p{Ps}\s*\p{Pe}/gu;
 
 /**
  * The form a name is compared in, never shown: as displayed, then without
- * accents and other combining marks, look-alike letters folded to Latin,
- * lower-cased, and with everything but letters and digits removed ("rn" also
- * reads as "m"). So "Computer.", "C o m p u t e r", "Cómputer" and
- * "Сomputer" (Cyrillic С) all compare equal to "computer".
+ * accents and other combining marks, empty brackets read as "o", look-alike
+ * letters folded to Latin, lower-cased, and with everything but letters and
+ * digits removed, modifier letters ("ː", "ʼ") included. So "Computer.",
+ * "C o m p u t e r", "Cómputer", "C()mputer" and "Сomputer" (Cyrillic С) all
+ * become "computer". "rn" reading as "m" is handled by isReservedGuestName.
  */
 export function guestNameSkeleton(name) {
   return normalizeGuestName(name)
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
+    .replace(EMPTY_BRACKETS, "o")
     .replace(CONFUSABLE_RE, c => CONFUSABLES[c])
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]/gu, "")
-    .replace(/rn/g, "m");
+    .replace(/[^\p{L}\p{N}]|\p{Lm}/gu, "");
 }
 
 // Names a guest may not take because they would pass for the AI opponent.
-// "Dator(n)" is what the Swedish texts call the AI.
-const RESERVED = new Set(
-  [AI_DISPLAY.display_name, "Computer", "Dator", "Datorn"].map(guestNameSkeleton),
-);
+// "Dator(n)" is what the Swedish texts call the AI. "rn" in a name reads as
+// "m", so each "m" of a reserved name also matches "rn" ("Cornputer"). Only
+// that way round: folding the reserved names too would turn "Datorn" into
+// "Datom" and refuse that unrelated name. Skeletons hold only letters and
+// digits, so they need no escaping in a regular expression.
+const RESERVED = [AI_DISPLAY.display_name, "Computer", "Dator", "Datorn"]
+  .map(n => new RegExp(`^${guestNameSkeleton(n).replace(/m/g, "(?:m|rn)")}$`, "u"));
 
 export function isReservedGuestName(name) {
-  return RESERVED.has(guestNameSkeleton(name));
+  const skeleton = guestNameSkeleton(name);
+  return RESERVED.some(re => re.test(skeleton));
+}
+
+// A name must show something once invisible characters are removed: at least
+// one letter, digit, punctuation mark or symbol. Combining marks alone (an
+// accent on nothing, U+034F, a variation selector) draw nothing to read.
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+export function isVisibleGuestName(name) {
+  return VISIBLE.test(normalizeGuestName(name));
 }
 
 // The display name a guest picks before playing. Same length messages as the
@@ -112,4 +155,5 @@ export const GuestNameSchema = z.string()
   .pipe(z.string()
     .min(1, "Name too short")
     .max(GUEST_NAME_MAX, "Name too long")
+    .refine(n => VISIBLE.test(n), "Name not visible")
     .refine(n => !isReservedGuestName(n), "Name reserved"));
