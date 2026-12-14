@@ -11,6 +11,15 @@ const MAX_DELAY  = 30000;
 // Retrying these just loops forever, so we surface the failure instead.
 const TERMINAL_CODES = new Set([4001, 4002, 4003]); // bad token / bad room / room not found
 
+// 1008 (policy violation): the server closed the socket because it sent too
+// many messages (issue #292). That should never happen in normal play, so it
+// is not terminal: giving up would forfeit a game over a client bug. But the
+// socket did open, which resets the normal backoff, so a client that floods
+// again on every reconnect would come back every second. Each 1008 in a row
+// doubles a separate minimum wait instead (2s, 4s, 8s, 16s, then 30s), which
+// only a close for another reason resets.
+const POLICY_VIOLATION = 1008;
+
 export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconnecting }) {
   const ws          = useRef(null);
   const onMsgRef    = useRef(onMessage);
@@ -25,6 +34,7 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
   const attempts       = useRef(0);
   const reconnectTimer = useRef(null);
   const connectedAt    = useRef(null);
+  const policyCloses   = useRef(0); // 1008 closes in a row, see POLICY_VIOLATION
 
   const send = useCallback((msg) => {
     if (ws.current?.readyState === WebSocket.OPEN) {
@@ -42,7 +52,8 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
     const url  = `${base.replace(/^http/, "ws")}/ws?room=${roomId}&token=${token}`;
 
     function scheduleReconnect() {
-      const delay  = Math.min(BASE_DELAY * 2 ** (attempts.current - 1), MAX_DELAY);
+      const backoff = BASE_DELAY * 2 ** Math.max(attempts.current - 1, policyCloses.current);
+      const delay  = Math.min(backoff, MAX_DELAY);
       const jitter = Math.round(delay * 0.25 * Math.random());
       const wait   = delay + jitter;
       // Info only: the close that caused it is already reported.
@@ -105,6 +116,7 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
           clientLog.error("[ws] giving up — server rejected the connection", { code: e.code, reason: e.reason || null });
           return;
         }
+        policyCloses.current = e.code === POLICY_VIOLATION ? policyCloses.current + 1 : 0;
         scheduleReconnect();
       };
     }

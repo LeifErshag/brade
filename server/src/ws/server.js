@@ -304,17 +304,84 @@ async function connectToRoom(ws, roomId, userId, isGuest, guestDisplayName, inbo
 export const MAX_EARLY_MESSAGES = 20;
 export const MAX_EARLY_BYTES    = 64 * 1024;
 
+// Per-connection message rate limit (issue #292): a token bucket that holds
+// WS_RATE_BURST messages and refills at WS_RATE_PER_SEC. A real client sends
+// one message per action: ROLL (a click or Space, once per roll), MOVE (two
+// clicks each, at most four per turn), PASS, RESIGN, PLAYER_READY,
+// START_GAME, INVITE_PLAYER, REMATCH and REMATCH_CANCEL (buttons), and after
+// a reconnect at most a ROLL and a REMATCH again. There is no chat or undo.
+// Even clicking as fast as a person can (well under 10 clicks a second, so
+// under 5 MOVEs a second) stays far below the refill rate, and the burst
+// covers a whole turn sent at once plus a reconnect's early queue. Against
+// the AI the human's turns come back quickly, but still only one action per
+// click. Messages over the limit are dropped before they are parsed.
+export const WS_RATE_BURST   = 40;
+export const WS_RATE_PER_SEC = 10;
+// A drop burst ends once no message has been dropped for WS_FLOOD_QUIET_MS;
+// each burst is logged once, when it starts. A client that has had
+// WS_FLOOD_CLOSE_DROPS messages dropped in one burst keeps flooding and is
+// closed with 1008 (policy violation). At twice the allowed rate that takes
+// about 10 s; a client sending as fast as it can is closed at once.
+export const WS_FLOOD_QUIET_MS    = 10_000;
+export const WS_FLOOD_CLOSE_DROPS = 100;
+
+// Returns allow(): whether one more message fits in the bucket (and takes it).
+function createRateLimiter() {
+  let tokens = WS_RATE_BURST;
+  let refilledAt = Date.now();
+  return function allow() {
+    const now = Date.now();
+    tokens = Math.min(WS_RATE_BURST, tokens + ((now - refilledAt) * WS_RATE_PER_SEC) / 1000);
+    refilledAt = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
 // Attaches the socket's message listener and holds the messages that arrive
 // before ready() in arrival order. ready() hands them, then every later
 // message, to handleMessage. drop() forgets them and removes the listener,
-// unless ready() was called first; then it does nothing.
+// unless ready() was called first; then it does nothing. The socket closing
+// before ready() drops them too, so a connect that hangs (e.g. on the room
+// lock or Redis) does not keep a closed socket's queue in memory. Every
+// message, early or not, first passes the rate limit above.
 function createInbox(ws, roomId, userId) {
   let queue = [];      // null once ready or dropped
   let queuedBytes = 0;
   let isReady = false;
   let overflowLogged = false;
+  const allow = createRateLimiter();
+  let burst = null;    // { dropped, lastDropAt } of the current drop burst
+  let flooded = false; // closed for flooding: ignore everything after
+
+  const dropQueue = () => {
+    if (isReady || !queue) return;
+    if (queue.length > 0) log.info("WS early messages dropped", { roomId, userId, count: queue.length });
+    queue = null;
+    ws.off("message", onMessage);
+    ws.off("close", dropQueue);
+  };
+
+  const onLimited = () => {
+    const now = Date.now();
+    if (!burst || now - burst.lastDropAt >= WS_FLOOD_QUIET_MS) {
+      burst = { dropped: 0, lastDropAt: now };
+      log.warn("WS messages dropped: rate limit", { roomId, userId });
+    }
+    burst.dropped += 1;
+    burst.lastDropAt = now;
+    if (burst.dropped >= WS_FLOOD_CLOSE_DROPS) {
+      flooded = true;
+      log.warn("WS closed: message flood", { roomId, userId, dropped: burst.dropped });
+      dropQueue();
+      ws.close(1008, "Too many messages");
+    }
+  };
 
   const onMessage = (data) => {
+    if (flooded) return;
+    if (!allow()) { onLimited(); return; }
     if (isReady) { dispatchMessage(ws, roomId, userId, data); return; }
     if (!queue) return;
     const size = typeof data === "string" ? Buffer.byteLength(data) : (data?.byteLength ?? 0);
@@ -329,21 +396,18 @@ function createInbox(ws, roomId, userId) {
     queuedBytes += size;
   };
   ws.on("message", onMessage);
+  ws.on("close", dropQueue);
 
   return {
     ready() {
       if (isReady || !queue) return;
       isReady = true;
+      ws.off("close", dropQueue);
       const early = queue;
       queue = null;
       for (const data of early) dispatchMessage(ws, roomId, userId, data);
     },
-    drop() {
-      if (isReady || !queue) return;
-      if (queue.length > 0) log.info("WS early messages dropped", { roomId, userId, count: queue.length });
-      queue = null;
-      ws.off("message", onMessage);
-    },
+    drop: dropQueue,
   };
 }
 
