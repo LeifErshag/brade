@@ -14,7 +14,7 @@
 //   7. searches queued behind a slow one are not timed until the worker
 //      starts on them, so a long queue is not taken for a hang;
 //   8. the worker does not keep the process from exiting, even when the
-//      first search fails before reaching it.
+//      first search fails before reaching it;/n//   9. the worker searches with the normal time budget (#294).
 
 import { jest } from "@jest/globals";
 import { setInterval, clearInterval, setImmediate } from "node:timers";
@@ -50,22 +50,73 @@ const midGame = () => gsWith("white", [2, 4], [
 
 afterAll(() => stopSearchWorker());
 
-test("the event loop keeps running during a search", async () => {
-  // A wide-open doubles position, one of the heaviest searches (see
-  // expectimax.work.test.js).
-  const board = [2, 2, -2, -2, 0, -2, -2, 0, 1, 2, 0, 1, 0, -2, -2, 1, 1, 2, 1, -2, 0, 0, 2, -1];
-  const gs = { ...gsWith("white", [2, 2, 2, 2], []), board };
-  let ticks = 0;
-  const timer = setInterval(() => ticks++, 1);
-  try {
-    const search = searchOffThread(gs, "white");
-    expect(ticks).toBe(0);
-    const moves = await search;
-    expect(moves.length).toBeGreaterThan(0);
-    expect(ticks).toBeGreaterThan(0);
-  } finally {
-    clearInterval(timer);
-  }
+describe("with the real worker", () => {
+  // The answer timeout (1000 ms by default) is raised: these tests do not
+  // test it, and on a loaded machine a cold worker (module load and JIT
+  // warm-up count against it) can take longer than that over a heavy search.
+  // Jest's 5 s per-test timeout still applies.
+  beforeEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker({ answerTimeoutMs: 60_000 });
+  });
+  afterEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker();
+  });
+
+  test("the event loop keeps running during a search", async () => {
+    // A wide-open doubles position, one of the heaviest searches (see
+    // expectimax.work.test.js).
+    const board = [2, 2, -2, -2, 0, -2, -2, 0, 1, 2, 0, 1, 0, -2, -2, 1, 1, 2, 1, -2, 0, 0, 2, -1];
+    const gs = { ...gsWith("white", [2, 2, 2, 2], []), board };
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    try {
+      const search = searchOffThread(gs, "white");
+      expect(ticks).toBe(0);
+      const moves = await search;
+      expect(moves.length).toBeGreaterThan(0);
+      expect(ticks).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
+  });
+});
+
+// ── The worker searches with the time budget ────────────────────────────────
+// expectimaxWorker.js must pass computeBestTurnSequence its normal budget, not
+// search unbudgeted. Checked without timing: with a clock that moves on a
+// second at every reading (in the worker, and here on the main thread), a
+// budgeted search answers its 1-ply choice, which in midGame() is not the
+// move the full search picks.
+
+describe("with a clock that moves on a second at every reading", () => {
+  beforeEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker({
+      workerUrl: new URL("./expectimaxWorker.fastclock.fixture.js", import.meta.url),
+      answerTimeoutMs: 60_000, // as above; this one is not a heavy search
+    });
+  });
+  afterEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker();
+  });
+
+  test("the worker answers what a search with the default budget answers", async () => {
+    const gs = midGame();
+    let now = 0;
+    jest.spyOn(Date, "now").mockImplementation(() => (now += 1000));
+    let budgeted;
+    try {
+      budgeted = computeBestTurnSequence(gs, "white");
+    } finally {
+      jest.restoreAllMocks();
+    }
+    // Precondition: the budget makes a difference here.
+    expect(budgeted).not.toEqual(computeBestTurnSequence(gs, "white", Infinity));
+    expect(await searchOffThread(gs, "white")).toEqual(budgeted);
+  });
 });
 
 // ── Compared with the main thread ───────────────────────────────────────────
@@ -73,7 +124,9 @@ test("the event loop keeps running during a search", async () => {
 // search and the main thread's at different points, so they pick different
 // moves (#294). Here neither has a budget: the worker is the real one with its
 // clock stopped, and the main thread searches with an infinite budget. The
-// answer timeout is raised too, as these tests do not time the worker.
+// answer timeout (1000 ms by default) is raised too, so a cold worker on a
+// loaded machine is not stopped as hung; these tests do not test it. Jest's
+// 5 s per-test timeout still applies, far above these light searches.
 
 describe("compared with an unbudgeted search on the main thread", () => {
   const unbudgeted = (gs, color) => computeBestTurnSequence(gs, color, Infinity);

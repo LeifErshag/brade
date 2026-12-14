@@ -87,6 +87,8 @@ afterEach(async () => {
   }
   await until(() => pendingRoomLockCount() === 0);
   jest.restoreAllMocks();
+  // until() gives up after about a second; a lock still held is a failure.
+  expect(pendingRoomLockCount()).toBe(0);
 });
 
 function open(token = signAccessToken(WHITE)) {
