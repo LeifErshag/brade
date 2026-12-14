@@ -147,6 +147,18 @@ describe("with fake sockets", () => {
   }
   const refused = (ws) => ws.close.mock.calls.some(([code]) => code === 1008);
 
+  // Polls until check() holds, and throws after about a second of real time
+  // (Date.now is the fake clock here). The deadline is well inside Jest's
+  // 5 s test timeout, so a wait that never ends fails its own test. After a
+  // Jest timeout the test body would go on running during later tests.
+  async function until(check, ms = 1_000) {
+    const end = performance.now() + ms;
+    while (!check()) {
+      if (performance.now() > end) throw new Error("timed out");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
   describe("normal use is never refused", () => {
     test("five tabs, each with a reload overlap and a socket left half-open by a sleep", async () => {
       // One game being played, one spectated, the tutorial, and the same
@@ -274,7 +286,7 @@ describe("with fake sockets", () => {
     ws = fakeWs();
     const connecting = track(handleConnection(ws, req(tokenOf(WHITE), ROOMS[0])));
     expect(openConnectionCount(WHITE)).toBe(1);
-    while (redisGet.mock.calls.length === reads) await new Promise((resolve) => setImmediate(resolve));
+    await until(() => redisGet.mock.calls.length > reads);
     closed(ws, 1001);
     expect(openConnectionCount(WHITE)).toBe(0);
     resolveRead(roomState(ROOMS[0]));
@@ -435,8 +447,11 @@ describe("with real sockets", () => {
     return { client, closed, opened, state };
   }
 
-  // Polls until check() holds (the server sees a close a moment after the client).
-  async function until(check, ms = 5_000) {
+  // Polls until check() holds (the server sees a close a moment after the
+  // client). The deadline is well inside Jest's 5 s test timeout, so a wait
+  // that never ends fails its own test; after a Jest timeout the test body
+  // would go on running during later tests.
+  async function until(check, ms = 1_000) {
     const end = Date.now() + ms;
     while (!check()) {
       if (Date.now() > end) throw new Error("timed out");
