@@ -1,6 +1,7 @@
 // The start page's "Join with code" (Home.jsx) for a signed-in player whose
-// code names a game already under way that they are not playing in: the
-// lookup refuses it (403), and the page offers to watch it instead.
+// code names a game already under way, or already over, that they are not
+// playing in: the lookup refuses it (403) without saying which, and the page
+// offers to watch it instead.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";

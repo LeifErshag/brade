@@ -103,8 +103,9 @@ export default function Home() {
   // translated at render time, so they follow a language switch.
   const [joinError, setJoinError]       = useState(null);
   const [joining, setJoining]           = useState(false);
-  // A game already under way that the signed-in user is not playing in: the
-  // lookup refuses it (403), but anyone may watch it, so offer that instead.
+  // A game already under way, or already over, that the signed-in user is not
+  // playing in: the lookup refuses it (403), but anyone may watch it, so offer
+  // that instead.
   const [watchRoom, setWatchRoom]       = useState(null);
   const [createError, setCreateError]   = useState(null);
   const [startingTutorial, setStartingTutorial] = useState(false);
