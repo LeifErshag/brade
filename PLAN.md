@@ -69,7 +69,7 @@ A fully playable implementation of Svenskt Bräde (Swedish Tables) as a web app,
   - Handsome game with monk: 3 | Handsome game: 2
   - Bearing off with monk: 2 | Bearing off: 1
 - [ ] End-of-game screen with result, win type, points awarded
-- [ ] Match tracking (best of 3 / 5 / 7)
+- [ ] Match tracking: a match is a fixed number of games (1, 3, 5 or 7), not "best of n". All games are played and the higher points total wins the match; a resignation or disconnect forfeit ends it at once, won by the opponent
 - [ ] Tiebreak logic (highest-ranked win type wins tie)
 
 **Deliverable:** Complete win/loss/score detection, match play with scoreboard.

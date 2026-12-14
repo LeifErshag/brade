@@ -50,12 +50,29 @@ const AUTHORIZE = {
   discord:   { url: "https://discord.com/api/oauth2/authorize",                         scope: "identify" },
 };
 
-// The providers whose callbacks are run end to end: their token endpoint,
-// what their profile endpoint returns for the test user, and the upsert
-// parameters that profile must produce. Microsoft is configured with
-// tenant "common" (personal and work/school accounts), so both its authorize
-// and its token endpoint must be under /common/.
+// Every provider's callback is run end to end: its token endpoint, what its
+// profile endpoint returns for the test user, and the upsert parameters that
+// profile must produce. Microsoft is configured with tenant "common" (personal
+// and work/school accounts), so both its authorize and its token endpoint must
+// be under /common/. Google's userinfo is OpenID-shaped (`sub`, `picture`);
+// GitHub's id is a number that must be stored as a string, and a GitHub
+// account with no name set falls back to its login. With the `read:user`
+// scope GitHub's strategy must not fetch the user's emails.
 const CALLBACK = {
+  google: {
+    tokenUrl:   "https://www.googleapis.com/oauth2/v4/token",
+    profileUrl: "https://www.googleapis.com/oauth2/v3/userinfo",
+    body:       { sub: "g-1", name: "Bo Ek", given_name: "Bo", family_name: "Ek",
+                  picture: "https://lh3.googleusercontent.com/a/bo" },
+    expected:   ["google", "g-1", "Bo Ek", "https://lh3.googleusercontent.com/a/bo"],
+  },
+  github: {
+    tokenUrl:   "https://github.com/login/oauth/access_token",
+    profileUrl: "https://api.github.com/user",
+    body:       { id: 42, login: "bo-ek", name: null,
+                  avatar_url: "https://avatars.githubusercontent.com/u/42?v=4" },
+    expected:   ["github", "42", "bo-ek", "https://avatars.githubusercontent.com/u/42?v=4"],
+  },
   microsoft: {
     tokenUrl:   "https://login.microsoftonline.com/common/oauth2/v2.0/token",
     profileUrl: "https://graph.microsoft.com/v1.0/me/",
@@ -74,25 +91,27 @@ const CALLBACK = {
 const requests = [];
 
 // Replaces the one function every network call of the client goes through.
+// The access token reaches the profile endpoint either as a Bearer header
+// (GitHub, Microsoft, Discord) or, when the client sets no Authorization
+// header, as the access_token query parameter _request appends (Google).
 function stubProvider(name, { tokenUrl, profileUrl, body }) {
-  passport._strategy(name)._oauth2._request = (method, url, headers, postBody, _accessToken, cb) => {
+  passport._strategy(name)._oauth2._request = (method, url, headers, postBody, accessToken, cb) => {
     requests.push({ name, method, url });
     if (method === "POST" && url === tokenUrl) {
       return new URLSearchParams(postBody).get("code") === "good-code"
         ? cb(null, JSON.stringify({ access_token: "access", refresh_token: "refresh" }))
         : cb({ statusCode: 400, data: "bad code" });
     }
-    if (method === "GET" && url === profileUrl && headers.Authorization === "Bearer access") {
+    const tokenSent = "Authorization" in headers
+      ? headers.Authorization === "Bearer access"
+      : accessToken === "access";
+    if (method === "GET" && url === profileUrl && tokenSent) {
       return cb(null, JSON.stringify(body));
     }
     return cb(new Error(`unexpected ${method} ${url}`));
   };
 }
 
-// Any strategy not stubbed above must not reach the network either.
-for (const name of Object.keys(AUTHORIZE)) {
-  passport._strategy(name)._oauth2._request = () => { throw new Error("network call in test"); };
-}
 for (const [name, provider] of Object.entries(CALLBACK)) stubProvider(name, provider);
 
 let server, base;
@@ -141,6 +160,10 @@ test.each(Object.keys(AUTHORIZE))("/auth/%s redirects to the provider with the r
 });
 
 const names = Object.keys(CALLBACK);
+
+test("every provider with a login route has its callback tested", () => {
+  expect([...names].sort()).toEqual(Object.keys(AUTHORIZE).sort());
+});
 
 test.each(names)("a successful %s callback upserts the user and signs them in", async (name) => {
   const { tokenUrl, profileUrl, expected } = CALLBACK[name];
