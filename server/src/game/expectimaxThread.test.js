@@ -14,7 +14,8 @@
 //   7. searches queued behind a slow one are not timed until the worker
 //      starts on them, so a long queue is not taken for a hang;
 //   8. the worker does not keep the process from exiting, even when the
-//      first search fails before reaching it;/n//   9. the worker searches with the normal time budget (#294).
+//      first search fails before reaching it;
+//   9. the worker searches with a budget, not unbudgeted (Infinity) (#294).
 
 import { jest } from "@jest/globals";
 import { setInterval, clearInterval, setImmediate } from "node:timers";
@@ -83,12 +84,13 @@ describe("with the real worker", () => {
   });
 });
 
-// ── The worker searches with the time budget ────────────────────────────────
-// expectimaxWorker.js must pass computeBestTurnSequence its normal budget, not
-// search unbudgeted. Checked without timing: with a clock that moves on a
+// ── The worker searches with a budget, not unbudgeted (Infinity) ────────────
+// expectimaxWorker.js must pass computeBestTurnSequence a budget, not search
+// unbudgeted (Infinity). Checked without timing: with a clock that moves on a
 // second at every reading (in the worker, and here on the main thread), a
 // budgeted search answers its 1-ply choice, which in midGame() is not the
-// move the full search picks.
+// move the full search picks. This tells a budget from none, not one budget
+// from another: any finite budget below about 21 s gives the same answer.
 
 describe("with a clock that moves on a second at every reading", () => {
   beforeEach(async () => {
