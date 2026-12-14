@@ -55,6 +55,14 @@ export default [
     },
   },
   {
+    // Tests (Vitest, `npm test`) run the app's code in jsdom, under Node.
+    // Vitest's functions are imported, not globals.
+    files: ["test/**"],
+    languageOptions: {
+      globals: { ...globals.browser, ...globals.nodeBuiltin },
+    },
+  },
+  {
     // Build tooling and scripts run in Node, not the browser.
     files: ["scripts/**", "*.config.{js,mjs}"],
     languageOptions: {
