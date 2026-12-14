@@ -228,9 +228,10 @@ All UI text, labels, win type names, and rules reference available in both Swedi
 - [ ] All game logic (genMoves, applyMoveToState etc.) runs on server — client is display only
 - [ ] Message protocol:
   ```
-  Client → Server:  ROLL | MOVE {from, to, die} | PASS | RESIGN
+  Client → Server:  ROLL {rollCount?} | MOVE {from, to, die} | PASS | RESIGN
   Server → Client:  STATE {gameState} | ERROR {msg} | GAME_OVER {result}
   ```
+  `rollCount` (optional) is the `gameState.rollCount` the client saw when the player rolled; a ROLL whose count is no longer the current one is ignored and the sender gets the current state (#288).
 - [ ] Server validates every move against legal moves before applying
 - [ ] Reconnection: client sends room ID + JWT → server replays current state
 - [ ] Disconnect handling: grace period (60s) before opponent can claim forfeit
