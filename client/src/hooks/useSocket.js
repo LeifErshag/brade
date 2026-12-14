@@ -134,7 +134,10 @@ export function useSocket({ roomId, token, onMessage, onOpen, onClose, onReconne
         s.close();
       }
       ws.current = null;
+      // A new room or token starts afresh: 1008/1009 closes on the old one
+      // say nothing about the new one (issue #296).
       attempts.current = 0;
+      policyCloses.current = 0;
     };
   }, [roomId, token]);
 

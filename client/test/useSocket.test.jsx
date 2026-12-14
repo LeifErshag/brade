@@ -3,7 +3,8 @@
 // #292. The socket had opened, which resets the normal backoff, so without
 // more a client that does it again on every connect would reconnect about
 // every second. Each such close in a row doubles a minimum wait instead; a
-// close for another reason resets it.
+// close for another reason resets it. Moving to another room starts it
+// afresh (issue #296).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { FakeWebSocket, socket } from "./fakeWebSocket.js";
@@ -79,5 +80,33 @@ describe("useSocket after a 1008 or 1009 close", () => {
     socket().open();
     socket().drop(1006);
     expect(waitForNextSocket()).toBeLessThan(2000);
+  });
+});
+
+describe("useSocket on a room change", () => {
+  it("starts the 1008/1009 wait afresh in the new room", () => {
+    const { rerender } = renderHook(
+      ({ roomId }) => useSocket({ roomId, token: "t", onMessage: () => {} }),
+      { initialProps: { roomId: "ABCD1234" } },
+    );
+    // Two 1008 closes in a row in the first room; the page moves to another
+    // room (e.g. a rematch) before the 4 s wait is over.
+    socket().open();
+    socket().drop(1008);
+    waitForNextSocket();
+    socket().open();
+    socket().drop(1008);
+
+    rerender({ roomId: "EFGH5678" });
+    expect(FakeWebSocket.all).toHaveLength(3);
+    expect(socket().url).toContain("room=EFGH5678");
+
+    // The first 1008 in the new room waits 2 s, as the first one ever does,
+    // not 8 s as a third in a row would.
+    socket().open();
+    socket().drop(1008);
+    const wait = waitForNextSocket();
+    expect(wait).toBeGreaterThanOrEqual(2000);
+    expect(wait).toBeLessThanOrEqual(2000 * 1.25 + 100);
   });
 });

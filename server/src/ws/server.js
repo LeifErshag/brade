@@ -41,6 +41,122 @@ export function pendingSeatReleaseCount() {
 // with 1009 (message too big) without handing the message on.
 export const WS_MAX_PAYLOAD = 16 * 1024;
 
+// Per-user connection limits (issue #296), checked before any Redis or
+// Postgres work. The message rate limit below is per socket, so without a cap
+// a client could open many sockets to multiply it, and every connect costs a
+// room read, a TTL refresh and a ROOM_STATE broadcast.
+//
+// The client opens one socket per Game page, i.e. per tab (useSocket; the
+// tutorial and spectating are Game pages too). A reload, a token refresh or a
+// room change closes the old socket and opens a new one, and a socket whose
+// network dropped (a laptop going to sleep) still counts until the heartbeat
+// terminates it, one to two HEARTBEAT_INTERVAL_MS later. So one tab briefly
+// holds two or three sockets at worst. Guests are no exception: each guest
+// identity is its own random UUID (POST /api/guest and the guest game
+// routes), so no two people share a userId.
+//
+// WS_MAX_CONNECTIONS_PER_USER: open sockets a user may hold at once, across
+// all rooms. 20 is room for several tabs, each with stale sockets left by a
+// flaky network, and is still only 20 x WS_RATE_PER_SEC messages a second.
+export const WS_MAX_CONNECTIONS_PER_USER = 20;
+// Connect attempts per user: a token bucket of WS_CONNECT_BURST, refilled at
+// WS_CONNECT_PER_SEC (60 a minute). A client never reconnects faster than
+// once a second per tab (useSocket's backoff starts at 1 s and a 1008 makes
+// it wait at least 2 s), and normally connects once per page.
+export const WS_CONNECT_BURST   = 60;
+export const WS_CONNECT_PER_SEC = 1;
+// A refused user is logged at most once per this long, with how many connects
+// were refused since the last line, so a client looping on connect cannot
+// flood the log.
+export const WS_REFUSAL_LOG_MS = 10_000;
+// A user's record is dropped on their last close if their bucket is full by
+// then; otherwise the next connect at least this long after the last sweep
+// sweeps it (no timer of its own).
+const USER_LIMIT_SWEEP_MS = 60_000;
+let sweptAt = Date.now();
+
+// userLimits: Map<userId, {open, attempts, loggedAt, refused}> — open is the
+// user's sockets counted against the cap and not yet closed; attempts is the
+// connect-attempt bucket. A missing record means no socket and a full bucket.
+const userLimits = new Map();
+
+// Test helpers.
+export function openConnectionCount(userId) {
+  return userLimits.get(userId)?.open ?? 0;
+}
+export function userLimitCount() {
+  return userLimits.size;
+}
+export function resetUserLimits() {
+  userLimits.clear();
+  sweptAt = Date.now();
+}
+
+function forgetIfIdle(userId, limits) {
+  if (limits.open === 0 && limits.attempts.isFull() && userLimits.get(userId) === limits) {
+    userLimits.delete(userId);
+  }
+}
+
+// Forgets every user with no open socket whose bucket has refilled, at most
+// once per USER_LIMIT_SWEEP_MS (or when the clock has stepped back).
+function sweepUserLimits() {
+  const now = Date.now();
+  if (now - sweptAt < USER_LIMIT_SWEEP_MS && now >= sweptAt) return;
+  sweptAt = now;
+  for (const [userId, limits] of userLimits) forgetIfIdle(userId, limits);
+}
+
+// Counts the socket against the user's limits, or closes it with 1008 if the
+// user is over one. The count is given back by the socket's "close" event,
+// which ws fires exactly once for every socket however it ends (closed by
+// either side, rejected later in the connect, terminated by the heartbeat),
+// so a user can never be locked out by a leaked count. Returns whether the
+// socket was admitted.
+function admitConnection(ws, userId, roomId) {
+  sweepUserLimits();
+  let limits = userLimits.get(userId);
+  if (!limits) {
+    limits = {
+      open: 0,
+      attempts: createTokenBucket(WS_CONNECT_BURST, WS_CONNECT_PER_SEC),
+      loggedAt: null,
+      refused: 0,
+    };
+    userLimits.set(userId, limits);
+  }
+
+  // Checked first, so connects refused for the cap do not use up the bucket.
+  const reason = limits.open >= WS_MAX_CONNECTIONS_PER_USER ? "too many connections"
+               : !limits.attempts.take()                    ? "too many connects"
+               : null;
+  if (reason) {
+    limits.refused += 1;
+    const now = Date.now();
+    // now < loggedAt: the clock stepped back; log rather than go quiet.
+    if (limits.loggedAt === null || now - limits.loggedAt >= WS_REFUSAL_LOG_MS || now < limits.loggedAt) {
+      // Truncated: the room has not been validated yet.
+      log.warn(`WS rejected: ${reason}`, {
+        userId, roomId: roomId.slice(0, 16), open: limits.open, refused: limits.refused,
+      });
+      limits.loggedAt = now;
+      limits.refused = 0;
+    }
+    ws.close(1008, reason === "too many connections" ? "Too many connections" : "Too many connects");
+    return false;
+  }
+
+  // A socket that has already closed will never fire "close" again: do not
+  // count it (cannot happen for a socket from the "connection" event).
+  if (ws.readyState === 3 /* CLOSED */) return true;
+  limits.open += 1;
+  ws.once("close", () => {
+    limits.open -= 1;
+    forgetIfIdle(userId, limits);
+  });
+  return true;
+}
+
 export function initWebSocketServer(httpServer) {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws", maxPayload: WS_MAX_PAYLOAD });
 
@@ -102,6 +218,10 @@ export async function handleConnection(ws, req) {
     log.warn("WS rejected: invalid token", { roomId: roomId.slice(0, 16), reason: err?.name });
     ws.close(4001, "Invalid token"); return;
   }
+
+  // Per-user connection cap and connect rate (issue #296), before any Redis
+  // or Postgres work.
+  if (!admitConnection(ws, userId, roomId)) return;
 
   if (!/^[A-Z0-9]{8}$/.test(roomId)) {
     // Truncated: the value is whatever the client sent.
@@ -341,18 +461,39 @@ export const WS_RATE_PER_SEC = 10;
 export const WS_FLOOD_QUIET_MS    = 10_000;
 export const WS_FLOOD_CLOSE_DROPS = 100;
 
+// A token bucket that holds up to `burst` tokens and refills at `perSec`.
+// take() takes one if there is one; isFull() tells whether it has refilled.
+// The elapsed time is clamped at 0 (issue #296): Date.now() can step
+// backwards (an NTP step, a VM migration, a resume), and a negative refill
+// would leave the bucket empty for as long as the step, dropping everything.
+// A step forwards only refills it early, never past `burst`. (Clamping
+// rather than performance.now() keeps one clock that tests can drive.)
+function createTokenBucket(burst, perSec) {
+  let tokens = burst;
+  let refilledAt = Date.now();
+  const refill = () => {
+    const now = Date.now();
+    tokens = Math.min(burst, tokens + (Math.max(0, now - refilledAt) * perSec) / 1000);
+    refilledAt = now;
+  };
+  return {
+    take() {
+      refill();
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    },
+    isFull() {
+      refill();
+      return tokens >= burst;
+    },
+  };
+}
+
 // Returns allow(): whether one more message fits in the bucket (and takes it).
 function createRateLimiter() {
-  let tokens = WS_RATE_BURST;
-  let refilledAt = Date.now();
-  return function allow() {
-    const now = Date.now();
-    tokens = Math.min(WS_RATE_BURST, tokens + ((now - refilledAt) * WS_RATE_PER_SEC) / 1000);
-    refilledAt = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
-  };
+  const bucket = createTokenBucket(WS_RATE_BURST, WS_RATE_PER_SEC);
+  return () => bucket.take();
 }
 
 // Attaches the socket's message listener and holds the messages that arrive
