@@ -195,6 +195,7 @@ async function handleRoomMessage({ msg, userId, roomId, ws }) {
       if (gs.turn !== color)      { ws && send(ws, { type: "ERROR", message: "Not your turn" }); break; }
 
       const dice       = rollDice();
+      gs.rollCount     = (gs.rollCount ?? 0) + 1; // see initGame
       gs.dice          = dice.slice();
       gs.rolledDice    = dice.slice();
       gs.phase         = "moving";
@@ -721,6 +722,7 @@ async function aiRoll(redis, roomId) {
 
   // Roll dice
   const dice    = rollDice();
+  gs.rollCount  = (gs.rollCount ?? 0) + 1; // see initGame
   gs.dice       = dice.slice();
   gs.rolledDice = dice.slice();
   gs.phase      = "moving";

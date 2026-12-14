@@ -223,8 +223,9 @@ export default function Board({
   //                      selected checker can't reach
   highlightLegal = false,
   onIllegalAttempt,
-  // Bumped by Game on every server error and (re)connect; see rollSentFor.
-  requestEpoch = 0,
+  // Bumped by Game on every server error and on the first ROOM_STATE after
+  // each (re)connect; see rollSentFor.
+  rollEpoch = 0,
 }) {
   const [selected, setSelected] = useState(null);
   const { t } = useI18n();
@@ -245,20 +246,27 @@ export default function Board({
   // modal: the problem report <dialog>, or the rules drawer, which stays
   // mounted with aria-hidden while closed. preventDefault stops the page
   // scrolling and stops Space also clicking a focused Resign button.
-  // rollSentFor allows one roll per turn, so a double click, two quick
-  // presses, or a click plus a press before the next ROOM_STATE don't send
-  // ROLL twice. It is keyed on turn, phase and game number rather than the
-  // game-state object, so a ROOM_STATE that changes none of them (a spectator
-  // joining, say) doesn't let a second ROLL through. requestEpoch is in the
-  // key too, so a server error or a reconnect (a ROLL that may have been lost
-  // with the socket) lets the player roll again. The guard clears as soon as
-  // the key changes, so the same key coming round again (the next turn of the
-  // same colour) can roll. It also clears when onRoll reports that the send
-  // failed (returns false), so a click while disconnected can be retried and
-  // shows the "not connected" toast each time.
+  // rollSentFor allows one ROLL per chance to roll, so a double click, two
+  // quick presses, or a click plus a press before the next ROOM_STATE don't
+  // send ROLL twice. The chance is named by the server: gs.rollCount, the
+  // number of rolls made so far in this game, goes up with every roll (the
+  // player's own and the opponent's), and gameNum tells the games of a match
+  // apart. So the key changes exactly when a new roll becomes possible,
+  // whether or not React ever rendered the states in between, and a
+  // ROOM_STATE that changes nothing (a spectator joining, say) doesn't let a
+  // second ROLL through. Turn and phase are in the key too, for saved state
+  // from a server without rollCount (read as 0). rollEpoch is in the key so
+  // that a ROLL that may have been lost can be sent again: Game bumps it on
+  // a server error, and after a reconnect on the first ROOM_STATE (not on
+  // the reconnect itself, while the old state is still on screen). If that
+  // state still shows this player to roll, the ROLL never arrived (issue
+  // #281). The guard clears as soon as the key changes. It also clears when
+  // onRoll reports that the send failed (returns false), so a click while
+  // disconnected can be retried and shows the "not connected" toast each
+  // time.
   const wrapRef = useRef(null);
   const rollSentFor = useRef(null);
-  const rollKey = `${gs.turn}|${gs.phase}|${gameNum ?? ""}|${requestEpoch}`;
+  const rollKey = `${gs.turn}|${gs.phase}|${gameNum ?? ""}|${gs.rollCount ?? 0}|${rollEpoch}`;
   // The latest props tryRoll needs, written after commit rather than during
   // render so a discarded render can't leave them stale. A layout effect runs
   // before the browser can dispatch another event to the new UI.
