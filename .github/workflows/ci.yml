@@ -9,6 +9,10 @@ on:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    # A normal run takes about a minute. Without a limit, a test that leaves a
+    # socket or server open would keep Jest, and the job, running for GitHub's
+    # 6 h default (#294).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 

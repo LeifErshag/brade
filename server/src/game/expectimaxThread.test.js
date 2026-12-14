@@ -50,11 +50,6 @@ const midGame = () => gsWith("white", [2, 4], [
 
 afterAll(() => stopSearchWorker());
 
-test("answers what the search answers on the main thread", async () => {
-  const gs = midGame();
-  expect(await searchOffThread(gs, "white")).toEqual(computeBestTurnSequence(gs, "white"));
-});
-
 test("the event loop keeps running during a search", async () => {
   // A wide-open doubles position, one of the heaviest searches (see
   // expectimax.work.test.js).
@@ -73,37 +68,65 @@ test("the event loop keeps running during a search", async () => {
   }
 });
 
-test("a search that throws rejects, and the worker answers the next one", async () => {
-  await expect(searchOffThread({ dice: [1, 2] }, "white")).rejects.toThrow();
-  const gs = midGame();
-  expect(await searchOffThread(gs, "white")).toEqual(computeBestTurnSequence(gs, "white"));
-});
+// ── Compared with the main thread ───────────────────────────────────────────
+// With the search's 500 ms budget, a loaded machine can stop the worker's
+// search and the main thread's at different points, so they pick different
+// moves (#294). Here neither has a budget: the worker is the real one with its
+// clock stopped, and the main thread searches with an infinite budget. The
+// answer timeout is raised too, as these tests do not time the worker.
 
-test("pending searches reject when the worker exits; the next search starts a new one", async () => {
-  const gs = midGame();
-  const pending = searchOffThread(gs, "white");
-  const settled = expect(pending).rejects.toThrow(/exited/);
-  await stopSearchWorker();
-  await settled;
-  expect(await searchOffThread(gs, "white")).toEqual(computeBestTurnSequence(gs, "white"));
-});
+describe("compared with an unbudgeted search on the main thread", () => {
+  const unbudgeted = (gs, color) => computeBestTurnSequence(gs, color, Infinity);
 
-test("an old worker exiting does not reject the new worker's searches", async () => {
-  const gs = midGame();
-  await searchOffThread(gs, "white"); // the worker is up
-  const old = searchOffThread(gs, "white");
-  const oldSettled = expect(old).rejects.toThrow(/exited/);
-  const stopping = stopSearchWorker(); // not awaited: the old worker exits later
-  const fresh = searchOffThread(gs, "white"); // starts a new worker
-  await stopping;
-  await oldSettled;
-  expect(await fresh).toEqual(computeBestTurnSequence(gs, "white"));
-});
+  beforeEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker({
+      workerUrl: new URL("./expectimaxWorker.unbudgeted.fixture.js", import.meta.url),
+      answerTimeoutMs: 60_000,
+    });
+  });
+  afterEach(async () => {
+    await stopSearchWorker();
+    configureSearchWorker();
+  });
 
-test("a game state that cannot be cloned rejects, and the worker goes on", async () => {
-  const gs = midGame();
-  await expect(searchOffThread({ ...gs, extra: () => {} }, "white")).rejects.toThrow();
-  expect(await searchOffThread(gs, "white")).toEqual(computeBestTurnSequence(gs, "white"));
+  test("answers what the search answers on the main thread", async () => {
+    const gs = midGame();
+    expect(await searchOffThread(gs, "white")).toEqual(unbudgeted(gs, "white"));
+  });
+
+  test("a search that throws rejects, and the worker answers the next one", async () => {
+    await expect(searchOffThread({ dice: [1, 2] }, "white")).rejects.toThrow();
+    const gs = midGame();
+    expect(await searchOffThread(gs, "white")).toEqual(unbudgeted(gs, "white"));
+  });
+
+  test("pending searches reject when the worker exits; the next search starts a new one", async () => {
+    const gs = midGame();
+    const pending = searchOffThread(gs, "white");
+    const settled = expect(pending).rejects.toThrow(/exited/);
+    await stopSearchWorker();
+    await settled;
+    expect(await searchOffThread(gs, "white")).toEqual(unbudgeted(gs, "white"));
+  });
+
+  test("an old worker exiting does not reject the new worker's searches", async () => {
+    const gs = midGame();
+    await searchOffThread(gs, "white"); // the worker is up
+    const old = searchOffThread(gs, "white");
+    const oldSettled = expect(old).rejects.toThrow(/exited/);
+    const stopping = stopSearchWorker(); // not awaited: the old worker exits later
+    const fresh = searchOffThread(gs, "white"); // starts a new worker
+    await stopping;
+    await oldSettled;
+    expect(await fresh).toEqual(unbudgeted(gs, "white"));
+  });
+
+  test("a game state that cannot be cloned rejects, and the worker goes on", async () => {
+    const gs = midGame();
+    await expect(searchOffThread({ ...gs, extra: () => {} }, "white")).rejects.toThrow();
+    expect(await searchOffThread(gs, "white")).toEqual(unbudgeted(gs, "white"));
+  });
 });
 
 // ── Slow and hung workers (#124) ─────────────────────────────────────────────
