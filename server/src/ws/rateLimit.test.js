@@ -73,17 +73,30 @@ const floodWarnings = () => lines(warnSpy, "WS closed: message flood");
 
 // The room read the connect awaits, resolved by the test (returns resolve),
 // so messages can arrive and the socket close while the connect still waits.
+// The connect holds the room's lock while it waits, so afterEach also
+// resolves every such read: a test that fails before resolving its own would
+// otherwise leave the lock held, and the next test's connect would hang.
+let pendingReads = [];
 function deferredRoomRead() {
   let resolve;
   const read = new Promise((res) => { resolve = res; });
   redisGet.mockImplementationOnce(() => read);
+  pendingReads.push(resolve);
   return resolve;
+}
+
+// handleConnection, with its promise kept so afterEach can wait for it.
+let connects = [];
+function connect(ws) {
+  const connecting = handleConnection(ws, fakeReq());
+  connects.push(connecting);
+  return connecting;
 }
 
 async function connected() {
   redisGet.mockResolvedValue(JSON.stringify(room));
   const ws = fakeWs();
-  await handleConnection(ws, fakeReq());
+  await connect(ws);
   return ws;
 }
 
@@ -100,7 +113,15 @@ beforeEach(() => {
   logSpy  = jest.spyOn(console, "log").mockImplementation(() => {});
   warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(async () => {
+  // A read already resolved by its test is not changed by this; one still
+  // pending is answered with "room not found", which ends its connect.
+  for (const resolve of pendingReads) resolve(null);
+  await Promise.allSettled(connects);
+  pendingReads = [];
+  connects = [];
+  jest.restoreAllMocks();
+});
 
 describe("normal play never reaches the limit", () => {
   test("a whole match against the AI, clicking as fast as a person can", async () => {
@@ -228,7 +249,7 @@ describe("a flood", () => {
   test("before the connection has registered is limited too, and frees the queue", async () => {
     const resolveRead = deferredRoomRead();
     const ws = fakeWs();
-    const connecting = handleConnection(ws, fakeReq());
+    const connecting = connect(ws);
 
     for (let i = 0; i < WS_RATE_BURST + WS_FLOOD_CLOSE_DROPS; i++) emit(ws, { type: "ROLL" });
     expect(ws.close).toHaveBeenCalledWith(1008, "Too many messages");
@@ -245,7 +266,7 @@ describe("a flood", () => {
 test("a socket that closes while its connect waits frees its early queue at once", async () => {
   const resolveRead = deferredRoomRead();
   const ws = fakeWs();
-  const connecting = handleConnection(ws, fakeReq());
+  const connecting = connect(ws);
 
   emit(ws, { type: "ROLL" });
   emit(ws, { type: "REMATCH" });

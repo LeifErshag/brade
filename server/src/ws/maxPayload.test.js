@@ -31,6 +31,7 @@ process.env.JWT_ACCESS_SECRET = "test-access-secret";
 const { initWebSocketServer, rooms, userConnections, inFlightConnections, WS_MAX_PAYLOAD } =
   await import("./server.js");
 const { handleMessage } = await import("./handlers.js");
+const { pendingRoomLockCount } = await import("./roomLock.js");
 const { signAccessToken } = await import("../auth/tokens.js");
 
 const ROOM_ID = "SIZE1234";
@@ -45,6 +46,8 @@ const room = {
 };
 
 let httpServer, wss, port, clients, warnSpy;
+// Resolvers of room reads a test holds back (see deferredRoomRead).
+let pendingReads = [];
 
 // The "WS error" warnings logged, as text.
 const wsErrors = () => warnSpy.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("WS error"));
@@ -65,11 +68,24 @@ beforeEach(async () => {
   port = httpServer.address().port;
 });
 
+// Cleanup is here rather than in the tests, so it also runs after a test that
+// failed or timed out (a timed-out test's body never gets further), and the
+// open server and sockets cannot keep Jest from exiting (#294).
 afterEach(async () => {
-  for (const c of clients) c.terminate();
-  for (const ws of wss.clients) ws.terminate();
-  await new Promise((resolve) => wss.close(resolve));
-  await new Promise((resolve) => httpServer.close(resolve));
+  // A connect waiting on a held-back read holds the room's lock; answer it
+  // ("room not found") so the next test's connect does not queue behind it.
+  for (const resolve of pendingReads) resolve(null);
+  pendingReads = [];
+  for (const c of clients ?? []) c.terminate();
+  if (wss) {
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+  }
+  if (httpServer) {
+    httpServer.closeAllConnections(); // also sockets still in the handshake
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+  await until(() => pendingRoomLockCount() === 0);
   jest.restoreAllMocks();
 });
 
@@ -93,6 +109,15 @@ function messageOf(bytes) {
   const head = '{"type":"MOVE","pad":"';
   const tail = '"}';
   return head + "x".repeat(bytes - head.length - tail.length) + tail;
+}
+
+// The room read the connect awaits, resolved by the test (returns resolve).
+function deferredRoomRead() {
+  let resolve;
+  const read = new Promise((res) => { resolve = res; });
+  redisGet.mockImplementationOnce(() => read);
+  pendingReads.push(resolve);
+  return resolve;
 }
 
 const until = async (check) => {
@@ -137,9 +162,7 @@ test("a larger message after registration closes the socket with 1009, unhandled
 
 test("a larger message before registration closes the socket with 1009, unhandled", async () => {
   // The connect waits on the room read until the test lets it go.
-  let resolveRead;
-  const read = new Promise((resolve) => { resolveRead = resolve; });
-  redisGet.mockImplementationOnce(() => read);
+  const resolveRead = deferredRoomRead();
   const { client, closed, opened } = open();
   await opened;
 
